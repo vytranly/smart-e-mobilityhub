@@ -1,0 +1,183 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { HubsService } from '../hub-fleet/hubs.service';
+import { VehiclesService } from '../hub-fleet/vehicles.service';
+import { CreateChargingRequestDto } from './dto/create-charging-request.dto';
+import { PriorityEngineService } from './priority-engine.service';
+
+const KWH_PER_BATTERY_PCT = 0.05;
+const PEAK_SHAVING_QUEUE_THRESHOLD = 5;
+const PEAK_SHAVING_TARGET_PCT = 80;
+const DEFAULT_TARGET_PCT = 90;
+
+export type ChargingSessionWithVehicle = Prisma.charging_sessionsGetPayload<{
+  include: { vehicles: true };
+}>;
+
+@Injectable()
+export class ChargingService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly priorityEngine: PriorityEngineService,
+    private readonly vehiclesService: VehiclesService,
+    private readonly hubsService: HubsService,
+  ) {}
+
+  calculateEnergyKwh(startBatteryPct: number, currentBatteryPct: number): number {
+    const chargedPct = Math.max(0, currentBatteryPct - startBatteryPct);
+    return Number((chargedPct * KWH_PER_BATTERY_PCT).toFixed(3));
+  }
+
+  /** Hàm dùng chung: giải phóng trụ sạc và trả xe SHARED từ CHARGING về AVAILABLE */
+  async releaseChargingResources(
+    tx: Prisma.TransactionClient,
+    session: ChargingSessionWithVehicle,
+    options: { releaseCharger?: boolean } = {},
+  ) {
+    const { releaseCharger = true } = options;
+
+    if (releaseCharger && session.charging_point_id) {
+      await tx.charging_points.update({
+        where: { id: session.charging_point_id },
+        data: { status: 'AVAILABLE', version: { increment: 1 } },
+      });
+    }
+
+    if (session.vehicles.ownership_type === 'SHARED' && session.vehicles.status === 'CHARGING') {
+      await this.vehiclesService.transitionStatus(tx, session.vehicle_id, 'AVAILABLE', session.vehicles.version);
+    }
+  }
+
+  async createRequest(userId: bigint | null, dto: CreateChargingRequestDto) {
+    const hubId = BigInt(dto.hub_id);
+    const vehicleId = BigInt(dto.vehicle_id);
+
+    const vehicle = await this.prisma.vehicles.findUnique({ where: { id: vehicleId } });
+    if (!vehicle) throw new NotFoundException('Không tìm thấy phương tiện.');
+
+    const existing = await this.prisma.charging_sessions.findFirst({
+      where: { vehicle_id: vehicleId, status: { in: ['QUEUED', 'CHARGING'] } },
+    });
+    if (existing) {
+      throw new BadRequestException('Phương tiện này đang nằm trong hàng đợi hoặc đang sạc.');
+    }
+
+    // Peak Shaving: nếu hàng đợi tại Hub > 5 xe, hạ mục tiêu xe SHARED xuống 80%
+    const queuedCount = await this.prisma.charging_sessions.count({
+      where: { status: 'QUEUED', vehicles: { current_hub_id: hubId } },
+    });
+    const defaultTarget =
+      vehicle.ownership_type === 'SHARED' && queuedCount > PEAK_SHAVING_QUEUE_THRESHOLD
+        ? PEAK_SHAVING_TARGET_PCT
+        : DEFAULT_TARGET_PCT;
+    const targetBatteryPct = dto.target_battery_pct ?? defaultTarget;
+
+    if (vehicle.battery_pct >= targetBatteryPct) {
+      throw new BadRequestException(`Pin hiện tại (${vehicle.battery_pct}%) đã đạt ngưỡng mục tiêu (${targetBatteryPct}%).`);
+    }
+
+    const now = new Date();
+    const score = await this.priorityEngine.calculateScore({
+      hubId,
+      vehicleId,
+      batteryPct: vehicle.battery_pct,
+      ownershipType: vehicle.ownership_type,
+      isVip: dto.is_vip ?? false,
+      requestedAt: now,
+    });
+
+    const session = await this.prisma.charging_sessions.create({
+      data: {
+        vehicle_id: vehicleId,
+        user_id: userId,
+        priority_score: score,
+        status: 'QUEUED',
+        requested_at: now,
+        start_battery_pct: vehicle.battery_pct,
+        target_battery_pct: targetBatteryPct,
+      },
+    });
+
+    const queue = await this.getHubQueue(hubId);
+    const position = queue.findIndex((q) => q.id === session.id) + 1;
+
+    await this.hubsService.broadcastHubState(hubId);
+
+    return {
+      ...session,
+      queue_position: position,
+      estimated_wait_min: Math.max(0, (position - 1) * 15),
+    };
+  }
+
+  async enqueueSharedVehicle(hubId: bigint, vehicleId: bigint) {
+    const existing = await this.prisma.charging_sessions.findFirst({
+      where: { vehicle_id: vehicleId, status: { in: ['QUEUED', 'CHARGING'] } },
+    });
+    if (existing) return existing;
+
+    return this.createRequest(null, {
+      hub_id: hubId.toString(),
+      vehicle_id: vehicleId.toString(),
+    });
+  }
+
+  async getHubQueue(hubId: bigint) {
+    return this.prisma.charging_sessions.findMany({
+      where: {
+        status: { in: ['QUEUED', 'CHARGING'] },
+        vehicles: { current_hub_id: hubId },
+      },
+      include: { vehicles: true, charging_points: true },
+      orderBy: [{ status: 'asc' }, { priority_score: 'desc' }, { requested_at: 'asc' }],
+    });
+  }
+
+  async getMySessions(userId: bigint) {
+    return this.prisma.charging_sessions.findMany({
+      where: { user_id: userId },
+      include: { vehicles: true, charging_points: true },
+      orderBy: { requested_at: 'desc' },
+    });
+  }
+
+  async cancelOrStop(userId: bigint, role: string, sessionId: bigint) {
+    const session = await this.prisma.charging_sessions.findUnique({
+      where: { id: sessionId },
+      include: { vehicles: true, charging_points: true },
+    });
+    if (!session) throw new NotFoundException('Không tìm thấy phiên sạc.');
+    if (role !== 'OPERATOR' && session.user_id !== userId) {
+      throw new BadRequestException('Bạn không có quyền hủy phiên sạc này.');
+    }
+    if (!['QUEUED', 'CHARGING'].includes(session.status)) {
+      throw new BadRequestException('Phiên sạc đã kết thúc hoặc đã bị hủy.');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const nextStatus = session.status === 'QUEUED' ? 'INTERRUPTED' : 'COMPLETED';
+      const energyKwh = this.calculateEnergyKwh(session.start_battery_pct, session.vehicles.battery_pct);
+
+      const closed = await tx.charging_sessions.update({
+        where: { id: sessionId },
+        data: {
+          status: nextStatus,
+          energy_kwh: energyKwh,
+          ended_at: new Date(),
+        },
+      });
+
+      if (session.status === 'CHARGING') {
+        await this.releaseChargingResources(tx, session);
+      }
+
+      return closed;
+    });
+
+    if (session.vehicles.current_hub_id) {
+      await this.hubsService.broadcastHubState(session.vehicles.current_hub_id);
+    }
+    return updated;
+  }
+}

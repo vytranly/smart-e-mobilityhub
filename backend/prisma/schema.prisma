@@ -1,0 +1,385 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model charging_points {
+  id                BigInt              @id @default(autoincrement())
+  hub_id            BigInt
+  parking_slot_id   BigInt              @unique
+  power_kw          Decimal             @db.Decimal(5, 2)
+  status            charger_status      @default(AVAILABLE)
+  version           Int                 @default(1)
+  hubs              hubs                @relation(fields: [hub_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  parking_slots     parking_slots       @relation(fields: [parking_slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  charging_sessions charging_sessions[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model charging_sessions {
+  id                 BigInt           @id @default(autoincrement())
+  vehicle_id         BigInt
+  charging_point_id  BigInt?
+  user_id            BigInt?
+  priority_score     Decimal          @default(0.0) @db.Decimal(10, 4)
+  status             charging_status  @default(QUEUED)
+  requested_at       DateTime         @default(now()) @db.Timestamptz(6)
+  started_at         DateTime?        @db.Timestamptz(6)
+  ended_at           DateTime?        @db.Timestamptz(6)
+  start_battery_pct  Int
+  target_battery_pct Int              @default(90)
+  energy_kwh         Decimal          @default(0.000) @db.Decimal(8, 3)
+  charging_points    charging_points? @relation(fields: [charging_point_id], references: [id], onUpdate: NoAction)
+  users              users?           @relation(fields: [user_id], references: [id], onUpdate: NoAction)
+  vehicles           vehicles         @relation(fields: [vehicle_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model demand_forecasts {
+  id                      BigInt   @id @default(autoincrement())
+  hub_id                  BigInt
+  forecast_slot           DateTime @db.Timestamptz(6)
+  predicted_arrivals      Int      @default(0)
+  predicted_departures    Int      @default(0)
+  predicted_charge_demand Int      @default(0)
+  created_at              DateTime @default(now()) @db.Timestamptz(6)
+  hubs                    hubs     @relation(fields: [hub_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([hub_id, forecast_slot])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model hub_telemetry_logs {
+  id                 BigInt   @id @default(autoincrement())
+  hub_id             BigInt
+  recorded_at        DateTime @default(now()) @db.Timestamptz(6)
+  occupancy_pct      Decimal  @db.Decimal(5, 2)
+  available_vehicles Int      @default(0)
+  available_chargers Int      @default(0)
+  charging_queue_len Int      @default(0)
+  avg_battery_pct    Decimal  @default(0.00) @db.Decimal(5, 2)
+  hubs               hubs     @relation(fields: [hub_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([hub_id, recorded_at(sort: Desc)], map: "idx_telemetry_hub_time")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model hubs {
+  id                                                            BigInt                  @id @default(autoincrement())
+  name                                                          String                  @db.VarChar(150)
+  hub_type                                                      hub_type
+  latitude                                                      Decimal                 @db.Decimal(9, 6)
+  longitude                                                     Decimal                 @db.Decimal(9, 6)
+  max_parking_capacity                                          Int
+  warning_threshold_pct                                         Int                     @default(85)
+  status                                                        hub_status              @default(ACTIVE)
+  created_at                                                    DateTime                @default(now()) @db.Timestamptz(6)
+  charging_points                                               charging_points[]
+  demand_forecasts                                              demand_forecasts[]
+  hub_telemetry_logs                                            hub_telemetry_logs[]
+  incidents                                                     incidents[]
+  parking_slots                                                 parking_slots[]
+  redistribution_orders_redistribution_orders_from_hub_idTohubs redistribution_orders[] @relation("redistribution_orders_from_hub_idTohubs")
+  redistribution_orders_redistribution_orders_to_hub_idTohubs   redistribution_orders[] @relation("redistribution_orders_to_hub_idTohubs")
+  reservations                                                  reservations[]
+  trips_trips_end_hub_idTohubs                                  trips[]                 @relation("trips_end_hub_idTohubs")
+  trips_trips_start_hub_idTohubs                                trips[]                 @relation("trips_start_hub_idTohubs")
+  vehicles                                                      vehicles[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model incentive_rules {
+  id             BigInt              @id @default(autoincrement())
+  rule_name      String              @db.VarChar(150)
+  rule_type      incentive_rule_type
+  condition_json Json
+  reward_points  Int                 @default(0)
+  discount_pct   Decimal             @default(0.00) @db.Decimal(5, 2)
+  is_active      Boolean             @default(true)
+  created_at     DateTime            @default(now()) @db.Timestamptz(6)
+}
+
+model incidents {
+  id          BigInt               @id @default(autoincrement())
+  reported_by BigInt
+  hub_id      BigInt
+  target_type incident_target_type
+  target_id   BigInt
+  severity    incident_severity    @default(MEDIUM)
+  description String
+  status      incident_status      @default(OPEN)
+  created_at  DateTime             @default(now()) @db.Timestamptz(6)
+  resolved_at DateTime?            @db.Timestamptz(6)
+  hubs        hubs                 @relation(fields: [hub_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users       users                @relation(fields: [reported_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+model parking_slots {
+  id              BigInt           @id @default(autoincrement())
+  hub_id          BigInt
+  slot_code       String           @db.VarChar(50)
+  has_charger     Boolean          @default(false)
+  status          slot_status      @default(AVAILABLE)
+  version         Int              @default(1)
+  charging_points charging_points?
+  hubs            hubs             @relation(fields: [hub_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  reservations    reservations[]
+  vehicles        vehicles[]
+
+  @@unique([hub_id, slot_code])
+}
+
+model redistribution_items {
+  order_id              BigInt
+  vehicle_id            BigInt
+  redistribution_orders redistribution_orders @relation(fields: [order_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  vehicles              vehicles              @relation(fields: [vehicle_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([order_id, vehicle_id])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model redistribution_orders {
+  id                                           BigInt                 @id @default(autoincrement())
+  operator_id                                  BigInt
+  from_hub_id                                  BigInt
+  to_hub_id                                    BigInt
+  status                                       order_status           @default(PENDING)
+  created_at                                   DateTime               @default(now()) @db.Timestamptz(6)
+  completed_at                                 DateTime?              @db.Timestamptz(6)
+  redistribution_items                         redistribution_items[]
+  hubs_redistribution_orders_from_hub_idTohubs hubs                   @relation("redistribution_orders_from_hub_idTohubs", fields: [from_hub_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users                                        users                  @relation(fields: [operator_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  hubs_redistribution_orders_to_hub_idTohubs   hubs                   @relation("redistribution_orders_to_hub_idTohubs", fields: [to_hub_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model reservations {
+  id               BigInt             @id @default(autoincrement())
+  user_id          BigInt
+  hub_id           BigInt
+  vehicle_id       BigInt?
+  parking_slot_id  BigInt?
+  reservation_type reservation_type
+  status           reservation_status @default(CONFIRMED)
+  start_time       DateTime           @db.Timestamptz(6)
+  expires_at       DateTime           @db.Timestamptz(6)
+  created_at       DateTime           @default(now()) @db.Timestamptz(6)
+  hubs             hubs               @relation(fields: [hub_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  parking_slots    parking_slots?     @relation(fields: [parking_slot_id], references: [id], onUpdate: NoAction)
+  users            users              @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  vehicles         vehicles?          @relation(fields: [vehicle_id], references: [id], onUpdate: NoAction)
+  trips            trips[]
+}
+
+model simulation_scenarios {
+  id               BigInt   @id @default(autoincrement())
+  operator_id      BigInt
+  scenario_name    String   @db.VarChar(200)
+  base_snapshot    Json
+  input_parameters Json
+  result_metrics   Json
+  recommendations  Json
+  created_at       DateTime @default(now()) @db.Timestamptz(6)
+  users            users    @relation(fields: [operator_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+model transactions {
+  id             BigInt               @id @default(autoincrement())
+  user_id        BigInt
+  reference_type transaction_ref_type
+  reference_id   BigInt?
+  amount         Decimal              @default(0.00) @db.Decimal(12, 2)
+  points_delta   Int                  @default(0)
+  status         transaction_status   @default(SUCCESS)
+  created_at     DateTime             @default(now()) @db.Timestamptz(6)
+  users          users                @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model trips {
+  id                            BigInt        @id @default(autoincrement())
+  reservation_id                BigInt?
+  user_id                       BigInt
+  vehicle_id                    BigInt
+  start_hub_id                  BigInt
+  end_hub_id                    BigInt?
+  start_time                    DateTime      @default(now()) @db.Timestamptz(6)
+  end_time                      DateTime?     @db.Timestamptz(6)
+  start_battery_pct             Int
+  end_battery_pct               Int?
+  status                        trip_status   @default(ONGOING)
+  hubs_trips_end_hub_idTohubs   hubs?         @relation("trips_end_hub_idTohubs", fields: [end_hub_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reservations                  reservations? @relation(fields: [reservation_id], references: [id], onUpdate: NoAction)
+  hubs_trips_start_hub_idTohubs hubs          @relation("trips_start_hub_idTohubs", fields: [start_hub_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users                         users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  vehicles                      vehicles      @relation(fields: [vehicle_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model users {
+  id                    BigInt                  @id @default(autoincrement())
+  email                 String?                 @db.VarChar(255)
+  password_hash         String                  @db.VarChar(255)
+  full_name             String                  @db.VarChar(150)
+  phone                 String                  @unique @db.VarChar(20)
+  student_id            String?                 @unique @db.VarChar(50)
+  role                  user_role               @default(STUDENT)
+  wallet_balance        Decimal                 @default(0.00) @db.Decimal(12, 2)
+  green_points          Int                     @default(0)
+  ui_config             Json                    @default("{\"theme\": \"light\", \"layout\": \"default\"}")
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  charging_sessions     charging_sessions[]
+  incidents             incidents[]
+  redistribution_orders redistribution_orders[]
+  reservations          reservations[]
+  simulation_scenarios  simulation_scenarios[]
+  transactions          transactions[]
+  trips                 trips[]
+  vehicles              vehicles[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model vehicles {
+  id                   BigInt                 @id @default(autoincrement())
+  code                 String                 @unique @db.VarChar(50)
+  vehicle_type         vehicle_type
+  ownership_type       ownership_type         @default(SHARED)
+  owner_id             BigInt?
+  current_hub_id       BigInt?
+  current_slot_id      BigInt?
+  battery_pct          Int                    @default(100)
+  status               vehicle_status         @default(AVAILABLE)
+  version              Int                    @default(1)
+  updated_at           DateTime               @default(now()) @db.Timestamptz(6)
+  charging_sessions    charging_sessions[]
+  redistribution_items redistribution_items[]
+  reservations         reservations[]
+  trips                trips[]
+  hubs                 hubs?                  @relation(fields: [current_hub_id], references: [id], onUpdate: NoAction)
+  parking_slots        parking_slots?         @relation(fields: [current_slot_id], references: [id], onUpdate: NoAction)
+  users                users?                 @relation(fields: [owner_id], references: [id], onUpdate: NoAction)
+
+  @@index([current_hub_id, status, battery_pct(sort: Desc)], map: "idx_vehicles_hub_status_battery")
+}
+
+enum charger_status {
+  AVAILABLE
+  CHARGING
+  FAULT
+  MAINTENANCE
+}
+
+enum charging_status {
+  QUEUED
+  CHARGING
+  COMPLETED
+  INTERRUPTED
+}
+
+enum hub_status {
+  ACTIVE
+  MAINTENANCE
+  CLOSED
+}
+
+enum hub_type {
+  METRO
+  DORM
+  CAMPUS
+  SERVICE
+}
+
+enum incentive_rule_type {
+  RETURN_LOW_HUB
+  OFF_PEAK_CHARGE
+}
+
+enum incident_severity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum incident_status {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum incident_target_type {
+  VEHICLE
+  CHARGING_POINT
+  PARKING_SLOT
+}
+
+enum order_status {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ownership_type {
+  SHARED
+  PRIVATE
+}
+
+enum reservation_status {
+  CONFIRMED
+  CHECKED_IN
+  CANCELLED
+  EXPIRED
+}
+
+enum reservation_type {
+  RENTAL
+  PRIVATE_PARKING
+}
+
+enum slot_status {
+  AVAILABLE
+  RESERVED
+  OCCUPIED
+  MAINTENANCE
+}
+
+enum transaction_ref_type {
+  TRIP
+  CHARGING
+  TOPUP
+  INCENTIVE
+}
+
+enum transaction_status {
+  SUCCESS
+  FAILED
+}
+
+enum trip_status {
+  ONGOING
+  COMPLETED
+}
+
+enum user_role {
+  STUDENT
+  OPERATOR
+}
+
+enum vehicle_status {
+  AVAILABLE
+  RESERVED
+  IN_USE
+  CHARGING
+  MAINTENANCE
+}
+
+enum vehicle_type {
+  E_BIKE
+  E_MOTO
+}
