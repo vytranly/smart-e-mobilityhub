@@ -16,11 +16,6 @@ export class RegisterDto {
   @IsNotEmpty()
   full_name: string;
 
-  @ApiProperty({ example: '2210001' })
-  @IsString()
-  @IsNotEmpty()
-  student_id: string;
-
   @ApiPropertyOptional({ example: 'vana@hcmut.edu.vn' })
   @IsOptional()
   @IsEmail({}, { message: 'Email không hợp lệ.' })

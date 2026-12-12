@@ -32,10 +32,6 @@ export class AuthService {
       throw new ConflictException('Số điện thoại đã được đăng ký.');
     }
 
-    const existingStudentId = await this.prisma.users.findUnique({ where: { student_id: dto.student_id } });
-    if (existingStudentId) {
-      throw new ConflictException('Mã số sinh viên đã tồn tại.');
-    }
 
     const password_hash = await bcrypt.hash(dto.password, 10);
 
@@ -44,7 +40,6 @@ export class AuthService {
         phone: dto.phone,
         password_hash,
         full_name: dto.full_name,
-        student_id: dto.student_id,
         email: dto.email ?? null,
         role: 'STUDENT',
         wallet_balance: 0,

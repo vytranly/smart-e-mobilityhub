@@ -228,7 +228,6 @@ model users {
   password_hash         String                  @db.VarChar(255)
   full_name             String                  @db.VarChar(150)
   phone                 String                  @unique @db.VarChar(20)
-  student_id            String?                 @unique @db.VarChar(50)
   role                  user_role               @default(STUDENT)
   wallet_balance        Decimal                 @default(0.00) @db.Decimal(12, 2)
   green_points          Int                     @default(0)
