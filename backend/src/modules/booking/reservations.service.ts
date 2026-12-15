@@ -179,4 +179,74 @@ export class ReservationsService {
     }
     this.logger.log(`Đã tự động hủy ${expiredList.length} đơn đặt chỗ quá hạn.`);
   }
+
+  /** Sinh viên xác nhận đã đưa xe cá nhân vào chỗ đỗ (RESERVED -> OCCUPIED) */
+  async checkInPrivateParking(userId: bigint, reservationId: bigint) {
+    const reservation = await this.prisma.reservations.findUnique({
+      where: { id: reservationId },
+    });
+    if (!reservation || reservation.user_id !== userId) {
+      throw new NotFoundException('Không tìm thấy đơn đặt chỗ.');
+    }
+    if (reservation.reservation_type !== 'PRIVATE_PARKING' || !reservation.parking_slot_id) {
+      throw new BadRequestException('Chỉ áp dụng check-in cho đơn đặt chỗ đỗ xe cá nhân.');
+    }
+    if (reservation.status !== 'CONFIRMED') {
+      throw new BadRequestException(`Đơn đang ở trạng thái ${reservation.status}, không thể check-in.`);
+    }
+    if (reservation.expires_at < new Date()) {
+      throw new BadRequestException('Đơn đặt chỗ đã quá thời gian giữ chỗ.');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const slot = await tx.parking_slots.findUnique({
+        where: { id: reservation.parking_slot_id! },
+      });
+      if (!slot) throw new NotFoundException('Không tìm thấy chỗ đỗ.');
+
+      await this.slotsService.transitionSlotStatus(tx, slot.id, 'OCCUPIED', slot.version);
+
+      return tx.reservations.update({
+        where: { id: reservationId },
+        data: { status: 'CHECKED_IN' },
+      });
+    });
+
+    await this.hubsService.broadcastHubState(reservation.hub_id);
+    return updated;
+  }
+
+  /** Sinh viên xác nhận rời bãi đỗ xe cá nhân (OCCUPIED -> AVAILABLE) */
+  async checkOutPrivateParking(userId: bigint, reservationId: bigint) {
+    const reservation = await this.prisma.reservations.findUnique({
+      where: { id: reservationId },
+    });
+    if (!reservation || reservation.user_id !== userId) {
+      throw new NotFoundException('Không tìm thấy đơn đặt chỗ.');
+    }
+    if (reservation.reservation_type !== 'PRIVATE_PARKING' || !reservation.parking_slot_id) {
+      throw new BadRequestException('Chỉ áp dụng check-out cho đơn đặt chỗ đỗ xe cá nhân.');
+    }
+    if (reservation.status !== 'CHECKED_IN') {
+      throw new BadRequestException('Chỉ có thể check-out khi đơn đang ở trạng thái CHECKED_IN.');
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const slot = await tx.parking_slots.findUnique({
+        where: { id: reservation.parking_slot_id! },
+      });
+      if (slot && slot.status === 'OCCUPIED') {
+        await this.slotsService.transitionSlotStatus(tx, slot.id, 'AVAILABLE', slot.version);
+      }
+
+      // Kết thúc hiệu lực giữ chỗ (dùng EXPIRED để không cần migrate thêm enum DB)
+      return tx.reservations.update({
+        where: { id: reservationId },
+        data: { status: 'EXPIRED', expires_at: new Date() },
+      });
+    });
+
+    await this.hubsService.broadcastHubState(reservation.hub_id);
+    return updated;
+  }
 }

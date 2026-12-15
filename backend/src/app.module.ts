@@ -10,6 +10,7 @@ import { BookingTripModule } from './modules/booking/booking-trip.module';
 import { ChargingModule } from './modules/charging/charging.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { BillingModule } from './modules/billing/billing.module';
+import { SimulationModule } from './modules/simulation/simulation.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -23,6 +24,7 @@ import { BillingModule } from './modules/billing/billing.module';
     ChargingModule,
     OperationsModule,
     BillingModule,
+    SimulationModule,
   ],
 })
 export class AppModule {}

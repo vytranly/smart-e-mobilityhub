@@ -142,44 +142,7 @@ export class BillingService {
     }, TX_OPTIONS);
   }
 
-  async redeemPoints(userId: bigint, points: number) {
-    return this.prisma.$transaction(async (tx) => {
-      const user = await tx.users.findUnique({ where: { id: userId } });
-      if (!user) throw new NotFoundException('Không tìm thấy người dùng.');
-      if (user.green_points < points) {
-        throw new BadRequestException(`Không đủ Điểm Xanh (hiện có ${user.green_points} điểm).`);
-      }
 
-      const vndValue = points * BILLING_CONSTANTS.VND_PER_POINT;
-
-      const updatedUser = await tx.users.update({
-        where: { id: userId },
-        data: {
-          green_points: { decrement: points },
-          wallet_balance: { increment: vndValue },
-        },
-        select: { wallet_balance: true, green_points: true },
-      });
-
-      const transaction = await tx.transactions.create({
-        data: {
-          user_id: userId,
-          reference_type: 'INCENTIVE',
-          amount: vndValue,
-          points_delta: -points,
-          status: 'SUCCESS',
-        },
-      });
-
-      return {
-        redeemed_points: points,
-        credited_vnd: vndValue,
-        wallet_balance: Number(updatedUser.wallet_balance),
-        green_points: updatedUser.green_points,
-        transaction,
-      };
-    }, TX_OPTIONS);
-  }
 
   async getTransactions(userId: bigint, refType?: transaction_ref_type) {
     return this.prisma.transactions.findMany({
@@ -192,7 +155,7 @@ export class BillingService {
     });
   }
 
-  /** Hàm dùng chung: trừ ví an toàn (chống âm ví), cộng Điểm Xanh và ghi sổ cái transactions */
+  /** Trừ Điểm Xanh trực tiếp vào hóa đơn -> phần còn lại mới trừ ví (chống âm ví & ghi sổ cái đầy đủ) */
   private async applySettlement(
     tx: Prisma.TransactionClient,
     params: {
@@ -202,44 +165,77 @@ export class BillingService {
       finalCost: number;
       basePoints: number;
       bonusPoints: number;
+      pointsToUse?: number;
     },
   ) {
-    const { userId, referenceType, referenceId, finalCost, basePoints, bonusPoints } = params;
-    const totalPoints = basePoints + bonusPoints;
+    const {
+      userId,
+      referenceType,
+      referenceId,
+      finalCost,
+      basePoints,
+      bonusPoints,
+      pointsToUse = 0,
+    } = params;
 
     const user = await tx.users.findUnique({
       where: { id: userId },
-      select: { wallet_balance: true },
+      select: { wallet_balance: true, green_points: true },
     });
     const currentBalance = Number(user?.wallet_balance ?? 0);
+    const currentPoints = user?.green_points ?? 0;
 
-    if (currentBalance < finalCost) {
+    // 1. Tính số điểm thực tế được phép khấu trừ (không vượt quá điểm hiện có & không vượt quá hóa đơn)
+    const maxPointsForBill = Math.ceil(finalCost / BILLING_CONSTANTS.VND_PER_POINT);
+    const actualPointsUsed = Math.max(0, Math.min(pointsToUse, currentPoints, maxPointsForBill));
+    const pointsDiscountVnd = Math.min(finalCost, actualPointsUsed * BILLING_CONSTANTS.VND_PER_POINT);
+    const payableFromWallet = Math.max(0, finalCost - pointsDiscountVnd);
+
+    if (currentBalance < payableFromWallet) {
       this.logger.warn(
-        `[SHORTFALL] User #${userId} thiếu ${finalCost - currentBalance} VND cho ${referenceType} #${referenceId} (cần ${finalCost}, có ${currentBalance}).`,
+        `[SHORTFALL] User #${userId} thiếu ${payableFromWallet - currentBalance} VND cho ${referenceType} #${referenceId}.`,
       );
     }
 
-    const newBalance = Math.max(0, currentBalance - finalCost);
+    const totalEarnedPoints = basePoints + bonusPoints;
+    const newBalance = Math.max(0, currentBalance - payableFromWallet);
+    const newGreenPoints = currentPoints - actualPointsUsed + totalEarnedPoints;
 
     await tx.users.update({
       where: { id: userId },
       data: {
         wallet_balance: newBalance,
-        ...(totalPoints > 0 && { green_points: { increment: totalPoints } }),
+        green_points: newGreenPoints,
       },
     });
 
+    // Ghi giao dịch thanh toán chính (số tiền thực trừ từ ví)
     await tx.transactions.create({
       data: {
         user_id: userId,
         reference_type: referenceType,
         reference_id: referenceId,
-        amount: -finalCost,
+        amount: -payableFromWallet,
         points_delta: basePoints,
         status: 'SUCCESS',
       },
     });
 
+    // Ghi sổ cái nếu có khấu trừ Điểm Xanh
+    if (actualPointsUsed > 0) {
+      await tx.transactions.create({
+        data: {
+          user_id: userId,
+          reference_type: 'INCENTIVE',
+          reference_id: referenceId,
+          amount: 0,
+          points_delta: -actualPointsUsed,
+          status: 'SUCCESS',
+        },
+      });
+    }
+
+    // Ghi sổ cái nếu có điểm thưởng ưu đãi (RETURN_LOW_HUB / OFF_PEAK_CHARGE)
     if (bonusPoints > 0) {
       await tx.transactions.create({
         data: {
@@ -252,9 +248,15 @@ export class BillingService {
         },
       });
     }
+
+    return {
+      points_used: actualPointsUsed,
+      points_discount_vnd: pointsDiscountVnd,
+      payable_from_wallet: payableFromWallet,
+    };
   }
 
-  /** Thanh toán chuyến đi (gọi trong $transaction của Module 4 - TripsService.endTrip) */
+  /** Thanh toán chuyến đi (gọi trong $transaction của TripsService.endTrip) */
   async settleTrip(
     tx: Prisma.TransactionClient,
     params: {
@@ -264,9 +266,10 @@ export class BillingService {
       durationMin: number;
       distanceKm: number;
       endHubId: bigint;
+      pointsToUse?: number;
     },
   ) {
-    const { userId, tripId, vehicleType, durationMin, distanceKm, endHubId } = params;
+    const { userId, tripId, vehicleType, durationMin, distanceKm, endHubId, pointsToUse = 0 } = params;
 
     const existingTx = await tx.transactions.findFirst({
       where: { reference_type: 'TRIP', reference_id: tripId, status: 'SUCCESS' },
@@ -277,6 +280,9 @@ export class BillingService {
         base_cost: amount,
         discount_pct: 0,
         final_cost: amount,
+        points_used: 0,
+        points_discount_vnd: 0,
+        payable_from_wallet: amount,
         base_green_points: existingTx.points_delta,
         bonus_green_points: 0,
         total_green_points: existingTx.points_delta,
@@ -298,19 +304,21 @@ export class BillingService {
     const discountAmount = Math.round((baseCost * incentive.discount_pct) / 100);
     const finalCost = Math.max(0, baseCost - discountAmount);
 
-    await this.applySettlement(tx, {
+    const paymentBreakdown = await this.applySettlement(tx, {
       userId,
       referenceType: 'TRIP',
       referenceId: tripId,
       finalCost,
       basePoints,
       bonusPoints: incentive.bonus_points,
+      pointsToUse,
     });
 
     return {
       base_cost: baseCost,
       discount_pct: incentive.discount_pct,
       final_cost: finalCost,
+      ...paymentBreakdown,
       base_green_points: basePoints,
       bonus_green_points: incentive.bonus_points,
       total_green_points: basePoints + incentive.bonus_points,

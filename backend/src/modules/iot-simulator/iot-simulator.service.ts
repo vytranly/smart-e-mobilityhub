@@ -223,62 +223,26 @@ export class IotSimulatorService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async chargeVehicleBattery(v: ChargingVehicleWithCharger, updates: TelemetryUpdate[]) {
+    if (v.battery_pct >= 100) return;
+
     const charger = v.parking_slots?.charging_points;
     const powerKw = charger ? Number(charger.power_kw) : DEFAULT_CHARGER_POWER_KW;
     const factor = v.vehicle_type === 'E_MOTO' ? 0.8 : 1.5;
     const gain = Math.max(1, Math.round(powerKw * factor * this.speedMultiplier));
     const newBattery = Math.min(100, v.battery_pct + gain);
 
-    if (newBattery < 100) {
-      const res = await this.prisma.vehicles.updateMany({
-        where: { id: v.id, status: 'CHARGING' },
-        data: { battery_pct: newBattery },
-      });
-      if (res.count > 0) {
-        updates.push({
-          vehicle_id: v.id.toString(),
-          hub_id: v.current_hub_id?.toString() ?? null,
-          status: 'CHARGING',
-          battery_pct: newBattery,
-        });
-      }
-      return;
-    }
+    const res = await this.prisma.vehicles.updateMany({
+      where: { id: v.id, status: 'CHARGING' },
+      data: { battery_pct: newBattery },
+    });
 
-    await this.completeVehicleCharging(v, updates);
-  }
-
-  private async completeVehicleCharging(v: ChargingVehicleWithCharger, updates: TelemetryUpdate[]) {
-    const charger = v.parking_slots?.charging_points;
-
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        await this.vehiclesService.transitionStatus(tx, v.id, 'AVAILABLE', v.version, {
-          battery_pct: 100,
-        });
-        if (charger && charger.status === 'CHARGING') {
-          await this.slotsService.transitionChargerStatus(tx, charger.id, 'AVAILABLE', charger.version);
-        }
-      });
-
-      if (v.current_hub_id) {
-        await this.hubsService.broadcastHubState(v.current_hub_id);
-        this.eventsGateway.emitChargingCompleted({
-          vehicle_id: v.id.toString(),
-          charger_id: charger ? charger.id.toString() : '',
-          hub_id: v.current_hub_id.toString(),
-          battery_pct: 100,
-        });
-      }
-
+    if (res.count > 0) {
       updates.push({
         vehicle_id: v.id.toString(),
         hub_id: v.current_hub_id?.toString() ?? null,
-        status: 'AVAILABLE',
-        battery_pct: 100,
+        status: 'CHARGING',
+        battery_pct: newBattery,
       });
-    } catch (err) {
-      if (!(err instanceof ConflictException)) throw err;
     }
   }
 

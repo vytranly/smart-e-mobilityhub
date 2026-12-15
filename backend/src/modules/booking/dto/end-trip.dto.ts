@@ -1,6 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsNumber, IsOptional, IsString, Min } from 'class-validator';
-
+import { IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 export class EndTripDto {
   @ApiProperty({ example: '1', description: 'ID Hub trả xe' })
   @IsString()
@@ -16,4 +15,10 @@ export class EndTripDto {
   @IsNumber()
   @Min(0)
   distance_km?: number;
+
+  @ApiPropertyOptional({ example: 50, description: 'Số Điểm Xanh muốn dùng để trừ trực tiếp vào tiền chuyến đi' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  points_to_use?: number;
 }

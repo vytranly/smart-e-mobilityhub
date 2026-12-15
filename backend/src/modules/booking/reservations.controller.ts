@@ -26,4 +26,13 @@ export class ReservationsController {
   cancel(@CurrentUserId() userId: bigint, @Param('id') id: string) {
     return this.reservationsService.cancel(userId, BigInt(id));
   }
+  @Patch(':id/check-in')
+  checkIn(@CurrentUserId() userId: bigint, @Param('id') id: string) {
+    return this.reservationsService.checkInPrivateParking(userId, BigInt(id));
+  }
+
+  @Patch(':id/check-out')
+  checkOut(@CurrentUserId() userId: bigint, @Param('id') id: string) {
+    return this.reservationsService.checkOutPrivateParking(userId, BigInt(id));
+  }
 }

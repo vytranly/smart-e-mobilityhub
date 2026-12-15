@@ -8,7 +8,7 @@ import { HubsService } from '../hub-fleet/hubs.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { ChargingService, ChargingSessionWithVehicle } from './charging.service';
 import { PriorityEngineService } from './priority-engine.service';
-
+import { EventsGateway } from '../../common/websocket/events.gateway';
 @Injectable()
 export class ChargingDispatcherService {
   private readonly logger = new Logger(ChargingDispatcherService.name);
@@ -21,6 +21,7 @@ export class ChargingDispatcherService {
     private readonly vehiclesService: VehiclesService,
     private readonly hubsService: HubsService,
     private readonly billingService: BillingService,
+    private readonly eventsGateway: EventsGateway,
   ) {}
 
   @Cron('*/30 * * * * *')
@@ -158,8 +159,17 @@ export class ChargingDispatcherService {
         });
       }
     }, TX_OPTIONS);
-  }
 
+    if (session.vehicles.current_hub_id) {
+      this.eventsGateway.emitChargingCompleted({
+        vehicle_id: session.vehicle_id.toString(),
+        charger_id: session.charging_point_id?.toString() ?? '',
+        hub_id: session.vehicles.current_hub_id.toString(),
+        battery_pct: session.vehicles.battery_pct,
+      });
+    }
+  }
+  
   private async handleFaultySession(session: ChargingSessionWithVehicle) {
     await this.prisma.$transaction(async (tx) => {
       await tx.charging_sessions.update({

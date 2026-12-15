@@ -7,7 +7,6 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { AuthUser, requireUserId } from '../../common/utils/auth.util';
 import { BillingService } from './billing.service';
 import { ConfirmTopupDto } from './dto/confirm-topup.dto';
-import { RedeemPointsDto } from './dto/redeem-points.dto';
 import { TopupWalletDto } from './dto/topup-wallet.dto';
 
 @ApiTags('Billing & Wallet')
@@ -30,11 +29,6 @@ export class BillingController {
   @Post('topup/confirm')
   confirmTopup(@CurrentUser() user: AuthUser, @Body() dto: ConfirmTopupDto) {
     return this.billingService.confirmTopup(requireUserId(user), BigInt(dto.transaction_id));
-  }
-  
-  @Post('redeem')
-  redeem(@CurrentUser() user: AuthUser, @Body() dto: RedeemPointsDto) {
-    return this.billingService.redeemPoints(requireUserId(user), dto.points);
   }
 
   @Get('transactions')

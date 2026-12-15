@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CHARGING_CONSTANTS, TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { BillingService } from '../billing/billing.service';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { CreateChargingRequestDto } from './dto/create-charging-request.dto';
@@ -18,6 +19,7 @@ export class ChargingService {
     private readonly priorityEngine: PriorityEngineService,
     private readonly vehiclesService: VehiclesService,
     private readonly hubsService: HubsService,
+    private readonly billingService: BillingService,
   ) {}
 
   calculateEnergyKwh(startBatteryPct: number, currentBatteryPct: number): number {
@@ -45,18 +47,49 @@ export class ChargingService {
     }
   }
 
-  async createRequest(userId: bigint | null, dto: CreateChargingRequestDto) {
+  async createRequest(userId: bigint | null, dto: CreateChargingRequestDto, role?: string) {
     const hubId = BigInt(dto.hub_id);
     const vehicleId = BigInt(dto.vehicle_id);
 
-    const vehicle = await this.prisma.vehicles.findUnique({ where: { id: vehicleId } });
+    const [hub, vehicle] = await Promise.all([
+      this.prisma.hubs.findUnique({ where: { id: hubId } }),
+      this.prisma.vehicles.findUnique({ where: { id: vehicleId } }),
+    ]);
+
+    if (!hub || hub.status !== 'ACTIVE') {
+      throw new BadRequestException('Hub không tồn tại hoặc đang ngừng hoạt động.');
+    }
     if (!vehicle) throw new NotFoundException('Không tìm thấy phương tiện.');
+
+    // Kiểm tra quyền sở hữu / quyền vận hành (chống IDOR)
+    const isOperatorOrSystem = userId === null || role === 'OPERATOR';
+    if (!isOperatorOrSystem) {
+      if (vehicle.ownership_type === 'SHARED') {
+        throw new ForbiddenException('Chỉ vận hành viên mới có quyền đưa xe dùng chung vào hàng đợi sạc.');
+      }
+      if (vehicle.owner_id !== userId) {
+        throw new ForbiddenException('Bạn không có quyền đăng ký sạc cho phương tiện của người khác.');
+      }
+    }
+
+    // Kiểm tra trạng thái xe hợp lệ
+    if (vehicle.status !== 'AVAILABLE') {
+      throw new BadRequestException(`Xe đang ở trạng thái ${vehicle.status}, không thể đăng ký sạc.`);
+    }
 
     const existing = await this.prisma.charging_sessions.findFirst({
       where: { vehicle_id: vehicleId, status: { in: ['QUEUED', 'CHARGING'] } },
     });
     if (existing) {
       throw new BadRequestException('Phương tiện này đang nằm trong hàng đợi hoặc đang sạc.');
+    }
+
+    // Cập nhật vị trí Hub hiện tại cho xe cá nhân để Queue & Dispatcher nhận diện được
+    if (vehicle.ownership_type === 'PRIVATE' && vehicle.current_hub_id !== hubId) {
+      await this.prisma.vehicles.update({
+        where: { id: vehicleId },
+        data: { current_hub_id: hubId },
+      });
     }
 
     // Peak Shaving: nếu hàng đợi tại Hub > ngưỡng, hạ mục tiêu xe SHARED
@@ -145,7 +178,7 @@ export class ChargingService {
     });
     if (!session) throw new NotFoundException('Không tìm thấy phiên sạc.');
     if (role !== 'OPERATOR' && session.user_id !== userId) {
-      throw new BadRequestException('Bạn không có quyền hủy phiên sạc này.');
+      throw new ForbiddenException('Bạn không có quyền hủy phiên sạc này.');
     }
     if (!['QUEUED', 'CHARGING'].includes(session.status)) {
       throw new BadRequestException('Phiên sạc đã kết thúc hoặc đã bị hủy.');
@@ -166,6 +199,15 @@ export class ChargingService {
 
       if (session.status === 'CHARGING') {
         await this.releaseChargingResources(tx, session);
+
+        if (session.vehicles.ownership_type === 'PRIVATE' && session.user_id && energyKwh > 0) {
+          await this.billingService.settleCharging(tx, {
+            userId: session.user_id,
+            sessionId: session.id,
+            energyKwh,
+            startedAt: session.started_at ?? new Date(),
+          });
+        }
       }
 
       return closed;

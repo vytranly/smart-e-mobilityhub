@@ -26,7 +26,7 @@ export class ChargingController {
 
   @Post('requests')
   createRequest(@CurrentUser() user: AuthUser, @Body() dto: CreateChargingRequestDto) {
-    return this.chargingService.createRequest(this.getUserId(user), dto);
+    return this.chargingService.createRequest(this.getUserId(user), dto, user.role);
   }
 
   @Get('hubs/:hubId/queue')

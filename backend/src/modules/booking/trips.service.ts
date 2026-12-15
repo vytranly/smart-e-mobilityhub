@@ -208,6 +208,7 @@ export class TripsService {
         durationMin,
         distanceKm,
         endHubId,
+        pointsToUse: dto.points_to_use ?? 0,
       });
 
       return { completedTrip: updatedTrip, settlement: billingResult };
