@@ -19,9 +19,17 @@ import { api } from '@/lib/api';
 import { getSocket } from '@/lib/socket';
 import { useAuthStore } from '@/store/auth.store';
 import { HubDetail, HubSummary, IncentivePreview, VehicleItem } from '@/type';
-
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 type FilterTab = 'ALL' | 'E_MOTO' | 'E_BIKE';
-
+const getBatteryBadgeClass = (pct: number) => {
+  if (pct < 30) {
+    return 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-400';
+  }
+  if (pct < 60) {
+    return 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-400';
+  }
+  return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400';
+};
 export default function HomePage() {
   const router = useRouter();
   const { user, isInitialized, fetchMe, logout } = useAuthStore();
@@ -143,61 +151,63 @@ export default function HomePage() {
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Header công khai có nút Đăng nhập / Đăng ký hoặc Đăng xuất */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
-        <div className="mx-auto flex max-w-md items-center justify-between px-4 py-3">
-          <div>
+        <div className="mx-auto flex max-w-md items-center justify-between gap-2 px-4 py-3">
+          <div className="min-w-0">
             <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">ĐHQG-HCM</p>
-            <h1 className="text-sm font-bold tracking-tight">SMART E-MOBILITY HUB</h1>
+            <h1 className="truncate text-sm font-bold tracking-tight">SMART E-MOBILITY HUB</h1>
           </div>
 
-          {!user ? (
-            <div className="flex items-center gap-2">
-              <Link
-                href="/login"
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                Đăng nhập
-              </Link>
-              <Link
-                href="/register"
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Đăng ký
-              </Link>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <Link
-                href={user.role === 'OPERATOR' ? '/operator' : '/student'}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition hover:bg-emerald-700"
-              >
-                {user.role === 'OPERATOR' ? (
-                  <>
-                    <LayoutDashboard className="h-3.5 w-3.5" />
-                    Command Center
-                  </>
-                ) : (
-                  <>
-                    <Leaf className="h-3.5 w-3.5" />
-                    {user.green_points.toLocaleString('vi-VN')} điểm
-                  </>
-                )}
-              </Link>
-              <button
-                type="button"
-                onClick={logout}
-                title="Đăng xuất"
-                aria-label="Đăng xuất"
-                className="inline-flex min-h-9 items-center justify-center rounded-lg border border-slate-300 px-2.5 text-xs font-semibold text-slate-600 transition hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!user ? (
+              <>
+                <Link
+                  href="/login"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Đăng nhập
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Đăng ký
+                </Link>
+              </>
+            ) : (
+              <>
+                <Link
+                  href={user.role === 'OPERATOR' ? '/operator' : '/student'}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  {user.role === 'OPERATOR' ? (
+                    <>
+                      <LayoutDashboard className="h-3.5 w-3.5" />
+                      Command Center
+                    </>
+                  ) : (
+                    <>
+                      <Leaf className="h-3.5 w-3.5" />
+                      {user.green_points.toLocaleString('vi-VN')} điểm
+                    </>
+                  )}
+                </Link>
+                <button
+                  type="button"
+                  onClick={logout}
+                  title="Đăng xuất"
+                  aria-label="Đăng xuất"
+                  className="inline-flex min-h-9 items-center justify-center rounded-lg border border-slate-300 px-2 text-xs font-semibold text-slate-600 transition hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </>
+            )}
+            <ThemeToggle />
+          </div>
         </div>
       </header>
-
       <main className="mx-auto max-w-md space-y-4 px-4 pb-10 pt-4">
         {/* Banner nhắc đăng nhập cho khách chưa có phiên */}
         {isInitialized && !user && (
@@ -374,7 +384,9 @@ export default function HomePage() {
                             {v.vehicle_type} #{v.code}
                           </p>
                           <div className="mt-1 flex items-center gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${getBatteryBadgeClass(v.battery_pct)}`}
+                            >
                               <BatteryCharging className="h-3.5 w-3.5" />
                               {v.battery_pct}% Pin
                             </span>

@@ -1,5 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  BILLING_CONSTANTS,
+  BOOKING_CONSTANTS,
+  TX_OPTIONS,
+} from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { BillingService } from '../billing/billing.service';
 import { HubsService } from '../hub-fleet/hubs.service';
@@ -7,9 +12,6 @@ import { SlotsService } from '../hub-fleet/slots.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { EndTripDto } from './dto/end-trip.dto';
 import { StartTripDto } from './dto/start-trip.dto';
-
-const TX_OPTIONS = { maxWait: 10000, timeout: 15000 };
-const MIN_BATTERY_FOR_TRIP = 15;
 
 interface ResolvedStartTarget {
   vehicleId: bigint;
@@ -72,8 +74,10 @@ export class TripsService {
     if (!vehicle || vehicle.ownership_type !== 'SHARED') {
       throw new NotFoundException('Không tìm thấy xe dùng chung.');
     }
-    if (vehicle.battery_pct < MIN_BATTERY_FOR_TRIP) {
-      throw new BadRequestException(`Xe có mức pin dưới ${MIN_BATTERY_FOR_TRIP}%, không thể mở khóa.`);
+    if (vehicle.battery_pct < BOOKING_CONSTANTS.MIN_BATTERY_TO_RENT_PCT) {
+      throw new BadRequestException(
+        `Xe có mức pin dưới ${BOOKING_CONSTANTS.MIN_BATTERY_TO_RENT_PCT}%, không thể mở khóa.`,
+      );
     }
     if (vehicle.status === 'AVAILABLE') {
       const reserved = await this.vehiclesService.transitionStatus(tx, vehicleId, 'RESERVED', expectedVersion);
@@ -97,6 +101,17 @@ export class TripsService {
     });
     if (ongoing) {
       throw new BadRequestException('Bạn đang có một chuyến đi chưa kết thúc.');
+    }
+
+    const user = await this.prisma.users.findUnique({
+      where: { id: userId },
+      select: { wallet_balance: true },
+    });
+    const currentBalance = Number(user?.wallet_balance ?? 0);
+    if (currentBalance < BILLING_CONSTANTS.MIN_BALANCE_TO_RENT) {
+      throw new BadRequestException(
+        `Số dư ví tối thiểu để thuê xe là ${BILLING_CONSTANTS.MIN_BALANCE_TO_RENT.toLocaleString('vi-VN')} VND (hiện có ${currentBalance.toLocaleString('vi-VN')} VND). Vui lòng nạp thêm tiền.`,
+      );
     }
 
     let startHubId: bigint | null = null;

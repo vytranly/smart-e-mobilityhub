@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { MapPin, Bike, Zap, Wallet, User, Leaf } from 'lucide-react';
 import { RouteGuard } from '@/components/auth/RouteGuard';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { useAuthStore } from '@/store/auth.store';
 
 const NAV_ITEMS = [
@@ -22,20 +23,24 @@ export function StudentShell({ children }: { children: React.ReactNode }) {
     <RouteGuard allowedRoles={['STUDENT']}>
       <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
-          <div className="mx-auto flex max-w-md items-center justify-between px-4 py-3">
-            <div>
+          <div className="mx-auto flex max-w-md items-center justify-between gap-2 px-4 py-3">
+            <div className="min-w-0">
               <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">ĐHQG-HCM</p>
-              <h1 className="text-sm font-bold tracking-tight">SMART E-MOBILITY HUB</h1>
+              <h1 className="truncate text-sm font-bold tracking-tight">SMART E-MOBILITY HUB</h1>
             </div>
-            {user && (
-              <Link
-                href="/student/wallet"
-                className="flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-              >
-                <Leaf className="h-3.5 w-3.5" />
-                <span>{user.green_points.toLocaleString('vi-VN')} Điểm Xanh</span>
-              </Link>
-            )}
+
+            <div className="flex shrink-0 items-center gap-2">
+              {user && (
+                <Link
+                  href="/student/wallet"
+                  className="flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+                >
+                  <Leaf className="h-3.5 w-3.5" />
+                  <span>{user.green_points.toLocaleString('vi-VN')} Điểm Xanh</span>
+                </Link>
+              )}
+              <ThemeToggle />
+            </div>
           </div>
         </header>
 

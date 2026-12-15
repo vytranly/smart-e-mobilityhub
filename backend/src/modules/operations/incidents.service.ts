@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { incident_severity, incident_status, incident_target_type, Prisma } from '@prisma/client';
+import { TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { SlotsService } from '../hub-fleet/slots.service';
@@ -109,7 +110,7 @@ export class IncidentsService {
       }
 
       return created;
-    });
+    }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(hubId);
     return incident;
@@ -155,7 +156,7 @@ export class IncidentsService {
       }
 
       return next;
-    });
+    }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(incident.hub_id);
     return updated;

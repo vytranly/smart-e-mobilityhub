@@ -1,18 +1,19 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma, transaction_ref_type } from '@prisma/client';
+import { BILLING_CONSTANTS, TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { IncentivesService } from './incentives.service';
 
-const VND_PER_POINT = 100; // 10 điểm = 1.000 VND
-const CHARGE_RATE_VND_PER_KWH = 3500;
-
-const TRIP_RATES = {
-  E_BIKE: { unlock: 2000, perMin: 500 },
-  E_MOTO: { unlock: 5000, perMin: 1000 },
-} as const;
-
 @Injectable()
 export class BillingService {
+  private readonly logger = new Logger(BillingService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly incentivesService: IncentivesService,
@@ -63,7 +64,82 @@ export class BillingService {
         wallet_balance: Number(updatedUser.wallet_balance),
         transaction,
       };
+    }, TX_OPTIONS);
+  }
+
+  /** Bước 1: Tạo giao dịch nạp tiền PENDING + dữ liệu QR giả lập */
+  async initTopup(userId: bigint, amount: number) {
+    const transaction = await this.prisma.transactions.create({
+      data: {
+        user_id: userId,
+        reference_type: 'TOPUP',
+        amount,
+        points_delta: 0,
+        status: 'PENDING',
+      },
     });
+
+    const paymentCode = `EMOB-${transaction.id.toString().padStart(6, '0')}`;
+
+    return {
+      transaction_id: transaction.id.toString(),
+      payment_code: paymentCode,
+      amount,
+      status: transaction.status,
+      qr_payload: `SMART_EMOBILITY|TOPUP|${paymentCode}|${amount}`,
+      expires_in_seconds: 600,
+    };
+  }
+
+  /** Bước 2: Xác nhận nạp tiền (Idempotent + chống race condition cộng tiền 2 lần) */
+  async confirmTopup(userId: bigint, transactionId: bigint) {
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.transactions.findUnique({
+        where: { id: transactionId },
+      });
+
+      if (!existing || existing.user_id !== userId || existing.reference_type !== 'TOPUP') {
+        throw new NotFoundException('Không tìm thấy giao dịch nạp tiền hợp lệ.');
+      }
+
+      if (existing.status === 'SUCCESS') {
+        const user = await tx.users.findUnique({
+          where: { id: userId },
+          select: { wallet_balance: true },
+        });
+        return {
+          already_confirmed: true,
+          wallet_balance: Number(user?.wallet_balance ?? 0),
+          transaction: existing,
+        };
+      }
+
+      if (existing.status !== 'PENDING') {
+        throw new BadRequestException(`Giao dịch đang ở trạng thái ${existing.status}, không thể xác nhận.`);
+      }
+
+      const locked = await tx.transactions.updateMany({
+        where: { id: transactionId, status: 'PENDING' },
+        data: { status: 'SUCCESS' },
+      });
+      if (locked.count === 0) {
+        throw new ConflictException('Giao dịch đang được xử lý bởi yêu cầu khác.');
+      }
+
+      const amount = Number(existing.amount);
+      const updatedUser = await tx.users.update({
+        where: { id: userId },
+        data: { wallet_balance: { increment: amount } },
+        select: { wallet_balance: true },
+      });
+
+      return {
+        already_confirmed: false,
+        credited_amount: amount,
+        wallet_balance: Number(updatedUser.wallet_balance),
+        transaction: { ...existing, status: 'SUCCESS' },
+      };
+    }, TX_OPTIONS);
   }
 
   async redeemPoints(userId: bigint, points: number) {
@@ -74,7 +150,7 @@ export class BillingService {
         throw new BadRequestException(`Không đủ Điểm Xanh (hiện có ${user.green_points} điểm).`);
       }
 
-      const vndValue = points * VND_PER_POINT;
+      const vndValue = points * BILLING_CONSTANTS.VND_PER_POINT;
 
       const updatedUser = await tx.users.update({
         where: { id: userId },
@@ -102,7 +178,7 @@ export class BillingService {
         green_points: updatedUser.green_points,
         transaction,
       };
-    });
+    }, TX_OPTIONS);
   }
 
   async getTransactions(userId: bigint, refType?: transaction_ref_type) {
@@ -131,8 +207,18 @@ export class BillingService {
     const { userId, referenceType, referenceId, finalCost, basePoints, bonusPoints } = params;
     const totalPoints = basePoints + bonusPoints;
 
-    const user = await tx.users.findUnique({ where: { id: userId } });
+    const user = await tx.users.findUnique({
+      where: { id: userId },
+      select: { wallet_balance: true },
+    });
     const currentBalance = Number(user?.wallet_balance ?? 0);
+
+    if (currentBalance < finalCost) {
+      this.logger.warn(
+        `[SHORTFALL] User #${userId} thiếu ${finalCost - currentBalance} VND cho ${referenceType} #${referenceId} (cần ${finalCost}, có ${currentBalance}).`,
+      );
+    }
+
     const newBalance = Math.max(0, currentBalance - finalCost);
 
     await tx.users.update({
@@ -198,9 +284,15 @@ export class BillingService {
       };
     }
 
-    const rate = vehicleType === 'E_MOTO' ? TRIP_RATES.E_MOTO : TRIP_RATES.E_BIKE;
+    const rate =
+      vehicleType === 'E_MOTO'
+        ? BILLING_CONSTANTS.TRIP_RATES.E_MOTO
+        : BILLING_CONSTANTS.TRIP_RATES.E_BIKE;
     const baseCost = rate.unlock + durationMin * rate.perMin;
-    const basePoints = Math.max(2, Math.round(distanceKm * 5));
+    const basePoints = Math.max(
+      BILLING_CONSTANTS.MIN_TRIP_POINTS,
+      Math.round(distanceKm * BILLING_CONSTANTS.POINTS_PER_KM),
+    );
 
     const incentive = await this.incentivesService.evaluateTripIncentives(tx, endHubId);
     const discountAmount = Math.round((baseCost * incentive.discount_pct) / 100);
@@ -252,7 +344,7 @@ export class BillingService {
       };
     }
 
-    const baseCost = Math.round(energyKwh * CHARGE_RATE_VND_PER_KWH);
+    const baseCost = Math.round(energyKwh * BILLING_CONSTANTS.CHARGE_RATE_VND_PER_KWH);
     const incentive = await this.incentivesService.evaluateChargingIncentives(tx, startedAt);
     const discountAmount = Math.round((baseCost * incentive.discount_pct) / 100);
     const finalCost = Math.max(0, baseCost - discountAmount);

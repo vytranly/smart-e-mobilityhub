@@ -358,6 +358,7 @@ enum transaction_ref_type {
 enum transaction_status {
   SUCCESS
   FAILED
+  PENDING
 }
 
 enum trip_status {

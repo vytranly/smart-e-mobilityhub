@@ -1,16 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
+import { vehicle_status } from '@prisma/client';
+import { IsEnum, IsInt, IsOptional, Min } from 'class-validator';
 
 export class TransitionStatusDto {
-  @ApiProperty({ example: 'MAINTENANCE' })
-  @IsString()
-  @IsNotEmpty()
-  target_status: string;
+  @ApiProperty({ enum: vehicle_status, example: vehicle_status.AVAILABLE })
+  @IsEnum(vehicle_status)
+  target_status: vehicle_status;
 
-  @ApiPropertyOptional({
-    example: 1,
-    description: 'Bắt buộc cho các chuyển đổi thông thường để khóa Optimistic Locking. Có thể bỏ trống khi Operator cưỡng chế sang MAINTENANCE/FAULT.',
-  })
+  @ApiPropertyOptional({ example: 1 })
   @IsOptional()
   @IsInt()
   @Min(1)

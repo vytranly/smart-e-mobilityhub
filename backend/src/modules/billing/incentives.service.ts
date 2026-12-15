@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { incentive_rules, Prisma } from '@prisma/client';
+import { BILLING_CONSTANTS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CreateIncentiveRuleDto } from './dto/create-incentive-rule.dto';
 import { UpdateIncentiveRuleDto } from './dto/update-incentive-rule.dto';
@@ -10,7 +11,6 @@ export interface IncentiveEvaluationResult {
   applied_rules: Array<{ id: string; rule_name: string; discount_pct: number; reward_points: number }>;
 }
 
-const MAX_DISCOUNT_PCT = 50;
 const VN_UTC_OFFSET_HOURS = 7;
 
 @Injectable()
@@ -78,7 +78,7 @@ export class IncentivesService {
     }
 
     return {
-      discount_pct: Math.min(MAX_DISCOUNT_PCT, totalDiscount),
+      discount_pct: Math.min(BILLING_CONSTANTS.MAX_DISCOUNT_PCT, totalDiscount),
       bonus_points: totalBonusPoints,
       applied_rules: applied,
     };

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { charging_points } from '@prisma/client';
+import { CHARGING_CONSTANTS, TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { BillingService } from '../billing/billing.service';
 import { HubsService } from '../hub-fleet/hubs.service';
@@ -8,11 +9,10 @@ import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { ChargingService, ChargingSessionWithVehicle } from './charging.service';
 import { PriorityEngineService } from './priority-engine.service';
 
-const FAULT_RECOVERY_PRIORITY_BONUS = 30;
-
 @Injectable()
 export class ChargingDispatcherService {
   private readonly logger = new Logger(ChargingDispatcherService.name);
+  private isRunning = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -25,9 +25,21 @@ export class ChargingDispatcherService {
 
   @Cron('*/30 * * * * *')
   async runSchedulerTick() {
-    const hubs = await this.prisma.hubs.findMany({ select: { id: true } });
-    for (const hub of hubs) {
-      await this.processHub(hub.id);
+    if (this.isRunning) {
+      this.logger.warn('Bỏ qua tick ChargingDispatcher vì lượt trước vẫn đang chạy.');
+      return;
+    }
+
+    this.isRunning = true;
+    try {
+      const hubs = await this.prisma.hubs.findMany({ select: { id: true } });
+      for (const hub of hubs) {
+        await this.processHub(hub.id);
+      }
+    } catch (error) {
+      this.logger.error('Lỗi trong ChargingDispatcher tick:', error);
+    } finally {
+      this.isRunning = false;
     }
   }
 
@@ -111,7 +123,7 @@ export class ChargingDispatcherService {
             started_at: new Date(),
           },
         });
-      });
+      }, TX_OPTIONS);
       return true;
     } catch (err) {
       this.logger.warn(`Bỏ qua gán trụ #${point.id} cho phiên #${session.id}: ${(err as Error).message}`);
@@ -145,7 +157,7 @@ export class ChargingDispatcherService {
           startedAt: session.started_at ?? new Date(),
         });
       }
-    });
+    }, TX_OPTIONS);
   }
 
   private async handleFaultySession(session: ChargingSessionWithVehicle) {
@@ -164,16 +176,16 @@ export class ChargingDispatcherService {
         data: {
           vehicle_id: session.vehicle_id,
           user_id: session.user_id,
-          priority_score: Number(session.priority_score) + FAULT_RECOVERY_PRIORITY_BONUS,
+          priority_score: Number(session.priority_score) + CHARGING_CONSTANTS.FAULT_RECOVERY_PRIORITY_BONUS,
           status: 'QUEUED',
           requested_at: new Date(),
           start_battery_pct: session.vehicles.battery_pct,
           target_battery_pct: session.target_battery_pct,
         },
       });
-    });
+    }, TX_OPTIONS);
     this.logger.warn(
-      `Trụ #${session.charging_point_id} bị FAULT -> Đã tái điều phối xe #${session.vehicle_id} (+${FAULT_RECOVERY_PRIORITY_BONUS} điểm ưu tiên).`,
+      `Trụ #${session.charging_point_id} bị FAULT -> Đã tái điều phối xe #${session.vehicle_id} (+${CHARGING_CONSTANTS.FAULT_RECOVERY_PRIORITY_BONUS} điểm ưu tiên).`,
     );
   }
 }

@@ -67,7 +67,7 @@ export class VehiclesService {
   async transitionStatus(
     tx: Prisma.TransactionClient | undefined,
     vehicleId: bigint,
-    targetStatus: string,
+    targetStatus: vehicle_status,
     expectedVersion?: number,
     extraData?: Prisma.vehiclesUpdateManyMutationInput,
   ) {
@@ -90,7 +90,7 @@ export class VehiclesService {
       },
       data: {
         ...extraData,
-        status: targetStatus as vehicle_status,
+        status: targetStatus,
         version: { increment: 1 },
       },
     });

@@ -1,49 +1,120 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { OPERATIONS_CONSTANTS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
 @Injectable()
 export class OperationsService {
   private readonly logger = new Logger(OperationsService.name);
+  private isSnapshotting = false;
 
   constructor(private readonly prisma: PrismaService) {}
 
   async getDashboard() {
-    const [hubs, vehicles, chargingPoints, queuedSessions, openIncidents, activeOrders, ongoingTrips] =
-      await Promise.all([
-        this.prisma.hubs.findMany({ orderBy: { id: 'asc' } }),
-        this.prisma.vehicles.findMany(),
-        this.prisma.charging_points.findMany(),
-        this.prisma.charging_sessions.findMany({
-          where: { status: 'QUEUED' },
-          include: { vehicles: { select: { current_hub_id: true } } },
-        }),
-        this.prisma.incidents.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
-        this.prisma.redistribution_orders.count({ where: { status: { in: ['PENDING', 'IN_PROGRESS'] } } }),
-        this.prisma.trips.count({ where: { status: 'ONGOING' } }),
-      ]);
+    const [
+      hubs,
+      vehicleGroups,
+      chargerGroups,
+      queuedSessions,
+      openIncidents,
+      activeOrders,
+      ongoingTrips,
+    ] = await Promise.all([
+      this.prisma.hubs.findMany({ orderBy: { id: 'asc' } }),
+      this.prisma.vehicles.groupBy({
+        by: ['current_hub_id', 'status', 'ownership_type'],
+        _count: { _all: true },
+        _avg: { battery_pct: true },
+      }),
+      this.prisma.charging_points.groupBy({
+        by: ['hub_id', 'status'],
+        _count: { _all: true },
+      }),
+      this.prisma.charging_sessions.findMany({
+        where: { status: 'QUEUED' },
+        select: { vehicles: { select: { current_hub_id: true } } },
+      }),
+      this.prisma.incidents.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+      this.prisma.redistribution_orders.count({ where: { status: { in: ['PENDING', 'IN_PROGRESS'] } } }),
+      this.prisma.trips.count({ where: { status: 'ONGOING' } }),
+    ]);
 
-    const alerts: Array<{ hub_id: string; hub_name: string; type: string; severity: string; message: string }> = [];
+    // 1. Gom nhóm thống kê xe theo Hub + toàn hệ thống (O(G))
+    let totalVehicles = 0;
+    let vehiclesAvailable = 0;
+    let vehiclesInUse = 0;
+    let vehiclesCharging = 0;
+    let vehiclesMaintenance = 0;
+
+    const hubVehicleStats = new Map<
+      bigint,
+      { total: number; sharedAvailable: number; weightedBatterySum: number }
+    >();
+
+    for (const g of vehicleGroups) {
+      const count = g._count._all;
+      totalVehicles += count;
+      if (g.status === 'AVAILABLE') vehiclesAvailable += count;
+      else if (g.status === 'IN_USE') vehiclesInUse += count;
+      else if (g.status === 'CHARGING') vehiclesCharging += count;
+      else if (g.status === 'MAINTENANCE') vehiclesMaintenance += count;
+
+      if (g.current_hub_id !== null) {
+        const current = hubVehicleStats.get(g.current_hub_id) ?? {
+          total: 0,
+          sharedAvailable: 0,
+          weightedBatterySum: 0,
+        };
+        current.total += count;
+        if (g.ownership_type === 'SHARED' && g.status === 'AVAILABLE') {
+          current.sharedAvailable += count;
+        }
+        current.weightedBatterySum += (g._avg.battery_pct ?? 0) * count;
+        hubVehicleStats.set(g.current_hub_id, current);
+      }
+    }
+
+    // 2. Gom nhóm thống kê trụ sạc theo Hub
+    const hubChargerStats = new Map<bigint, { total: number; available: number; faulty: number }>();
+    for (const g of chargerGroups) {
+      const count = g._count._all;
+      const current = hubChargerStats.get(g.hub_id) ?? { total: 0, available: 0, faulty: 0 };
+      current.total += count;
+      if (g.status === 'AVAILABLE') current.available += count;
+      else if (g.status === 'FAULT') current.faulty += count;
+      hubChargerStats.set(g.hub_id, current);
+    }
+
+    // 3. Gom nhóm độ dài hàng đợi sạc theo Hub
+    const hubQueueMap = new Map<bigint, number>();
+    for (const s of queuedSessions) {
+      const hId = s.vehicles.current_hub_id;
+      if (hId !== null) {
+        hubQueueMap.set(hId, (hubQueueMap.get(hId) ?? 0) + 1);
+      }
+    }
+
+    // 4. Tổng hợp KPI & Cảnh báo cho từng Hub (O(H))
+    const alerts: Array<{
+      hub_id: string;
+      hub_name: string;
+      type: string;
+      severity: string;
+      message: string;
+    }> = [];
 
     const hubMetrics = hubs.map((hub) => {
-      const hubVehicles = vehicles.filter((v) => v.current_hub_id === hub.id);
-      const sharedAvailable = hubVehicles.filter(
-        (v) => v.ownership_type === 'SHARED' && v.status === 'AVAILABLE',
-      ).length;
-      const hubChargers = chargingPoints.filter((c) => c.hub_id === hub.id);
-      const availableChargers = hubChargers.filter((c) => c.status === 'AVAILABLE').length;
-      const faultyChargers = hubChargers.filter((c) => c.status === 'FAULT').length;
-      const queueLen = queuedSessions.filter((s) => s.vehicles.current_hub_id === hub.id).length;
+      const vStat = hubVehicleStats.get(hub.id) ?? { total: 0, sharedAvailable: 0, weightedBatterySum: 0 };
+      const cStat = hubChargerStats.get(hub.id) ?? { total: 0, available: 0, faulty: 0 };
+      const queueLen = hubQueueMap.get(hub.id) ?? 0;
 
       const occupancyPct =
         hub.max_parking_capacity > 0
-          ? Number(((hubVehicles.length / hub.max_parking_capacity) * 100).toFixed(2))
+          ? Number(((vStat.total / hub.max_parking_capacity) * 100).toFixed(2))
           : 0;
 
       const avgBatteryPct =
-        hubVehicles.length > 0
-          ? Number((hubVehicles.reduce((sum, v) => sum + v.battery_pct, 0) / hubVehicles.length).toFixed(2))
-          : 0;
+        vStat.total > 0 ? Number((vStat.weightedBatterySum / vStat.total).toFixed(2)) : 0;
 
       let healthStatus = 'NORMAL';
 
@@ -58,25 +129,28 @@ export class OperationsService {
         });
       }
 
-      if (sharedAvailable <= 2) {
+      if (vStat.sharedAvailable <= OPERATIONS_CONSTANTS.LOW_FLEET_AVAILABLE_THRESHOLD) {
         if (healthStatus === 'NORMAL') healthStatus = 'LOW_FLEET';
         alerts.push({
           hub_id: hub.id.toString(),
           hub_name: hub.name,
           type: 'LOW_FLEET',
           severity: 'MEDIUM',
-          message: `Hub ${hub.name} chỉ còn ${sharedAvailable} xe dùng chung sẵn sàng.`,
+          message: `Hub ${hub.name} chỉ còn ${vStat.sharedAvailable} xe dùng chung sẵn sàng.`,
         });
       }
 
-      if (faultyChargers > 0 || (hubChargers.length > 0 && queueLen > hubChargers.length * 2)) {
+      if (
+        cStat.faulty > 0 ||
+        (cStat.total > 0 && queueLen > cStat.total * OPERATIONS_CONSTANTS.CHARGING_CONGESTION_MULTIPLIER)
+      ) {
         if (healthStatus === 'NORMAL') healthStatus = 'CHARGING_CONGESTED';
         alerts.push({
           hub_id: hub.id.toString(),
           hub_name: hub.name,
           type: 'CHARGING_CONGESTED',
-          severity: faultyChargers > 0 ? 'HIGH' : 'MEDIUM',
-          message: `Hub ${hub.name}: ${queueLen} xe chờ sạc, ${faultyChargers} trụ bị lỗi FAULT.`,
+          severity: cStat.faulty > 0 ? 'HIGH' : 'MEDIUM',
+          message: `Hub ${hub.name}: ${queueLen} xe chờ sạc, ${cStat.faulty} trụ bị lỗi FAULT.`,
         });
       }
 
@@ -87,11 +161,11 @@ export class OperationsService {
         status: hub.status,
         health_status: healthStatus,
         occupancy_pct: occupancyPct,
-        total_vehicles: hubVehicles.length,
-        available_vehicles: sharedAvailable,
-        total_chargers: hubChargers.length,
-        available_chargers: availableChargers,
-        faulty_chargers: faultyChargers,
+        total_vehicles: vStat.total,
+        available_vehicles: vStat.sharedAvailable,
+        total_chargers: cStat.total,
+        available_chargers: cStat.available,
+        faulty_chargers: cStat.faulty,
         charging_queue_len: queueLen,
         avg_battery_pct: avgBatteryPct,
       };
@@ -100,11 +174,11 @@ export class OperationsService {
     return {
       summary: {
         total_hubs: hubs.length,
-        total_vehicles: vehicles.length,
-        vehicles_available: vehicles.filter((v) => v.status === 'AVAILABLE').length,
-        vehicles_in_use: vehicles.filter((v) => v.status === 'IN_USE').length,
-        vehicles_charging: vehicles.filter((v) => v.status === 'CHARGING').length,
-        vehicles_maintenance: vehicles.filter((v) => v.status === 'MAINTENANCE').length,
+        total_vehicles: totalVehicles,
+        vehicles_available: vehiclesAvailable,
+        vehicles_in_use: vehiclesInUse,
+        vehicles_charging: vehiclesCharging,
+        vehicles_maintenance: vehiclesMaintenance,
         ongoing_trips: ongoingTrips,
         open_incidents: openIncidents,
         active_redistributions: activeOrders,
@@ -117,24 +191,37 @@ export class OperationsService {
 
   @Cron(CronExpression.EVERY_5_MINUTES)
   async recordTelemetrySnapshot() {
-    const dashboard = await this.getDashboard();
-    const activeHubs = dashboard.hubs.filter((h) => h.status === 'ACTIVE');
+    if (this.isSnapshotting) {
+      this.logger.warn('Bỏ qua Telemetry Snapshot vì lượt trước chưa xong.');
+      return { recorded: 0, skipped: true };
+    }
 
-    if (activeHubs.length === 0) return { recorded: 0 };
+    this.isSnapshotting = true;
+    try {
+      const dashboard = await this.getDashboard();
+      const activeHubs = dashboard.hubs.filter((h) => h.status === 'ACTIVE');
 
-    await this.prisma.hub_telemetry_logs.createMany({
-      data: activeHubs.map((h) => ({
-        hub_id: BigInt(h.hub_id),
-        occupancy_pct: h.occupancy_pct,
-        available_vehicles: h.available_vehicles,
-        available_chargers: h.available_chargers,
-        charging_queue_len: h.charging_queue_len,
-        avg_battery_pct: h.avg_battery_pct,
-      })),
-    });
+      if (activeHubs.length === 0) return { recorded: 0 };
 
-    this.logger.log(`Đã ghi telemetry snapshot cho ${activeHubs.length} Hub.`);
-    return { recorded: activeHubs.length, alerts_count: dashboard.alerts.length };
+      await this.prisma.hub_telemetry_logs.createMany({
+        data: activeHubs.map((h) => ({
+          hub_id: BigInt(h.hub_id),
+          occupancy_pct: h.occupancy_pct,
+          available_vehicles: h.available_vehicles,
+          available_chargers: h.available_chargers,
+          charging_queue_len: h.charging_queue_len,
+          avg_battery_pct: h.avg_battery_pct,
+        })),
+      });
+
+      this.logger.log(`Đã ghi telemetry snapshot cho ${activeHubs.length} Hub.`);
+      return { recorded: activeHubs.length, alerts_count: dashboard.alerts.length };
+    } catch (error) {
+      this.logger.error('Lỗi ghi Telemetry Snapshot:', error);
+      return { recorded: 0, error: true };
+    } finally {
+      this.isSnapshotting = false;
+    }
   }
 
   async getHubTelemetry(hubId: bigint, limit = 24) {

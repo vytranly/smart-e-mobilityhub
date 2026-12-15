@@ -1,15 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { CHARGING_CONSTANTS, TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { CreateChargingRequestDto } from './dto/create-charging-request.dto';
 import { PriorityEngineService } from './priority-engine.service';
-
-const KWH_PER_BATTERY_PCT = 0.05;
-const PEAK_SHAVING_QUEUE_THRESHOLD = 5;
-const PEAK_SHAVING_TARGET_PCT = 80;
-const DEFAULT_TARGET_PCT = 90;
 
 export type ChargingSessionWithVehicle = Prisma.charging_sessionsGetPayload<{
   include: { vehicles: true };
@@ -26,7 +22,7 @@ export class ChargingService {
 
   calculateEnergyKwh(startBatteryPct: number, currentBatteryPct: number): number {
     const chargedPct = Math.max(0, currentBatteryPct - startBatteryPct);
-    return Number((chargedPct * KWH_PER_BATTERY_PCT).toFixed(3));
+    return Number((chargedPct * CHARGING_CONSTANTS.KWH_PER_BATTERY_PCT).toFixed(3));
   }
 
   /** Hàm dùng chung: giải phóng trụ sạc và trả xe SHARED từ CHARGING về AVAILABLE */
@@ -63,14 +59,14 @@ export class ChargingService {
       throw new BadRequestException('Phương tiện này đang nằm trong hàng đợi hoặc đang sạc.');
     }
 
-    // Peak Shaving: nếu hàng đợi tại Hub > 5 xe, hạ mục tiêu xe SHARED xuống 80%
+    // Peak Shaving: nếu hàng đợi tại Hub > ngưỡng, hạ mục tiêu xe SHARED
     const queuedCount = await this.prisma.charging_sessions.count({
       where: { status: 'QUEUED', vehicles: { current_hub_id: hubId } },
     });
     const defaultTarget =
-      vehicle.ownership_type === 'SHARED' && queuedCount > PEAK_SHAVING_QUEUE_THRESHOLD
-        ? PEAK_SHAVING_TARGET_PCT
-        : DEFAULT_TARGET_PCT;
+      vehicle.ownership_type === 'SHARED' && queuedCount > CHARGING_CONSTANTS.PEAK_QUEUE_THRESHOLD
+        ? CHARGING_CONSTANTS.PEAK_SHARED_TARGET_PCT
+        : CHARGING_CONSTANTS.DEFAULT_SHARED_TARGET_PCT;
     const targetBatteryPct = dto.target_battery_pct ?? defaultTarget;
 
     if (vehicle.battery_pct >= targetBatteryPct) {
@@ -107,7 +103,7 @@ export class ChargingService {
     return {
       ...session,
       queue_position: position,
-      estimated_wait_min: Math.max(0, (position - 1) * 15),
+      estimated_wait_min: Math.max(0, (position - 1) * CHARGING_CONSTANTS.ESTIMATED_WAIT_MIN_PER_SLOT),
     };
   }
 
@@ -173,7 +169,7 @@ export class ChargingService {
       }
 
       return closed;
-    });
+    }, TX_OPTIONS);
 
     if (session.vehicles.current_hub_id) {
       await this.hubsService.broadcastHubState(session.vehicles.current_hub_id);

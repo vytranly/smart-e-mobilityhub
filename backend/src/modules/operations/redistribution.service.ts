@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { order_status } from '@prisma/client';
+import { TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { SlotsService } from '../hub-fleet/slots.service';
@@ -129,7 +130,7 @@ export class RedistributionService {
         data: { status: 'IN_PROGRESS' },
         include: ORDER_ITEMS_INCLUDE,
       });
-    });
+    }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(order.from_hub_id);
     return updated;
@@ -166,7 +167,7 @@ export class RedistributionService {
         data: { status: 'COMPLETED', completed_at: new Date() },
         include: ORDER_ITEMS_INCLUDE,
       });
-    });
+    }, TX_OPTIONS);
 
     await Promise.all([
       this.hubsService.broadcastHubState(order.from_hub_id),
@@ -198,7 +199,7 @@ export class RedistributionService {
         where: { id: orderId },
         data: { status: 'CANCELLED' },
       });
-    });
+    }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(order.from_hub_id);
     return updated;
