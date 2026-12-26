@@ -134,6 +134,21 @@ export class AuthService {
     return result;
   }
 
+  /** Danh sách tài khoản vận hành hiện có (chỉ OPERATOR được xem) */
+  async listOperators() {
+    return this.prisma.users.findMany({
+      where: { role: 'OPERATOR' },
+      select: {
+        id: true,
+        full_name: true,
+        phone: true,
+        email: true,
+        created_at: true,
+      },
+      orderBy: { created_at: 'desc' },
+    });
+  }
+
   /** Tạo tài khoản OPERATOR nội bộ (chỉ OPERATOR hiện hữu được gọi) */
   async createOperator(dto: CreateOperatorDto) {
     const existing = await this.prisma.users.findUnique({ where: { phone: dto.phone } });

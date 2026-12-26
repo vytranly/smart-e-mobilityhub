@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { CHARGING_CONSTANTS, TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { BillingService } from '../billing/billing.service';
+import { EventsGateway } from '../../common/websocket/events.gateway';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
 import { CreateChargingRequestDto } from './dto/create-charging-request.dto';
@@ -20,6 +21,7 @@ export class ChargingService {
     private readonly vehiclesService: VehiclesService,
     private readonly hubsService: HubsService,
     private readonly billingService: BillingService,
+    private readonly eventsGateway: EventsGateway,
   ) {}
 
   calculateEnergyKwh(startBatteryPct: number, currentBatteryPct: number): number {
@@ -27,7 +29,7 @@ export class ChargingService {
     return Number((chargedPct * CHARGING_CONSTANTS.KWH_PER_BATTERY_PCT).toFixed(3));
   }
 
-  /** Hàm dùng chung: giải phóng trụ sạc và trả xe SHARED từ CHARGING về AVAILABLE */
+  /** Hàm dùng chung: giải phóng trụ sạc, chỗ đỗ liên kết và trả xe từ CHARGING về AVAILABLE */
   async releaseChargingResources(
     tx: Prisma.TransactionClient,
     session: ChargingSessionWithVehicle,
@@ -35,15 +37,35 @@ export class ChargingService {
   ) {
     const { releaseCharger = true } = options;
 
-    if (releaseCharger && session.charging_point_id) {
-      await tx.charging_points.update({
+    if (session.charging_point_id) {
+      const point = await tx.charging_points.findUnique({
         where: { id: session.charging_point_id },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
+        select: { id: true, parking_slot_id: true },
       });
+
+      if (releaseCharger && point) {
+        await tx.charging_points.update({
+          where: { id: point.id },
+          data: { status: 'AVAILABLE', version: { increment: 1 } },
+        });
+      }
+
+      if (point?.parking_slot_id) {
+        await tx.parking_slots.updateMany({
+          where: { id: point.parking_slot_id, status: 'OCCUPIED' },
+          data: { status: 'AVAILABLE', version: { increment: 1 } },
+        });
+      }
     }
 
-    if (session.vehicles.ownership_type === 'SHARED' && session.vehicles.status === 'CHARGING') {
+    if (session.vehicles.status === 'CHARGING') {
       await this.vehiclesService.transitionStatus(tx, session.vehicle_id, 'AVAILABLE', session.vehicles.version);
+    }
+    if (session.vehicles.current_slot_id !== null || session.charging_point_id !== null) {
+      await tx.vehicles.update({
+        where: { id: session.vehicle_id },
+        data: { current_slot_id: null },
+      });
     }
   }
 
@@ -116,27 +138,48 @@ export class ChargingService {
       requestedAt: now,
     });
 
-    const session = await this.prisma.charging_sessions.create({
-      data: {
-        vehicle_id: vehicleId,
-        user_id: userId,
-        priority_score: score,
-        status: 'QUEUED',
-        requested_at: now,
-        start_battery_pct: vehicle.battery_pct,
-        target_battery_pct: targetBatteryPct,
-      },
-    });
+    const estimatedEnergyKwh = this.calculateEnergyKwh(vehicle.battery_pct, targetBatteryPct);
+
+    // Thanh toán trước nguyên tử đối với xe cá nhân (PRIVATE) trước khi vào hàng đợi sạc
+    const { session, payment } = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.charging_sessions.create({
+        data: {
+          vehicle_id: vehicleId,
+          user_id: userId,
+          priority_score: score,
+          status: 'QUEUED',
+          requested_at: now,
+          start_battery_pct: vehicle.battery_pct,
+          target_battery_pct: targetBatteryPct,
+          bonus_priority: 0,
+          is_vip: dto.is_vip ?? false,
+        },
+      });
+
+      let paymentResult: Awaited<ReturnType<BillingService['prepayCharging']>> | null = null;
+      if (vehicle.ownership_type === 'PRIVATE' && userId && estimatedEnergyKwh > 0) {
+        paymentResult = await this.billingService.prepayCharging(tx, {
+          userId,
+          sessionId: created.id,
+          estimatedEnergyKwh,
+          requestedAt: now,
+        });
+      }
+
+      return { session: created, payment: paymentResult };
+    }, TX_OPTIONS);
 
     const queue = await this.getHubQueue(hubId);
     const position = queue.findIndex((q) => q.id === session.id) + 1;
 
     await this.hubsService.broadcastHubState(hubId);
+    this.eventsGateway.emitChargingQueueUpdated(hubId.toString(), queue.length);
 
     return {
       ...session,
       queue_position: position,
       estimated_wait_min: Math.max(0, (position - 1) * CHARGING_CONSTANTS.ESTIMATED_WAIT_MIN_PER_SLOT),
+      payment,
     };
   }
 
@@ -184,11 +227,14 @@ export class ChargingService {
       throw new BadRequestException('Phiên sạc đã kết thúc hoặc đã bị hủy.');
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { closed, refundAmount } = await this.prisma.$transaction(async (tx) => {
       const nextStatus = session.status === 'QUEUED' ? 'INTERRUPTED' : 'COMPLETED';
-      const energyKwh = this.calculateEnergyKwh(session.start_battery_pct, session.vehicles.battery_pct);
+      const energyKwh =
+        session.status === 'QUEUED'
+          ? 0
+          : this.calculateEnergyKwh(session.start_battery_pct, session.vehicles.battery_pct);
 
-      const closed = await tx.charging_sessions.update({
+      const updatedSession = await tx.charging_sessions.update({
         where: { id: sessionId },
         data: {
           status: nextStatus,
@@ -199,23 +245,31 @@ export class ChargingService {
 
       if (session.status === 'CHARGING') {
         await this.releaseChargingResources(tx, session);
-
-        if (session.vehicles.ownership_type === 'PRIVATE' && session.user_id && energyKwh > 0) {
-          await this.billingService.settleCharging(tx, {
-            userId: session.user_id,
-            sessionId: session.id,
-            energyKwh,
-            startedAt: session.started_at ?? new Date(),
-          });
-        }
       }
 
-      return closed;
+      // Hoàn tiền 100% nếu hủy khi QUEUED, hoặc hoàn phần pin chưa sạc nếu dừng sớm khi CHARGING
+      let refund = 0;
+      if (session.vehicles.ownership_type === 'PRIVATE' && session.user_id) {
+        const refundRes = await this.billingService.refundCharging(tx, {
+          userId: session.user_id,
+          sessionId: session.id,
+          startBatteryPct: session.start_battery_pct,
+          currentBatteryPct:
+            session.status === 'QUEUED' ? session.start_battery_pct : session.vehicles.battery_pct,
+          targetBatteryPct: session.target_battery_pct,
+        });
+        refund = refundRes.refund_amount;
+      }
+
+      return { closed: updatedSession, refundAmount: refund };
     }, TX_OPTIONS);
 
     if (session.vehicles.current_hub_id) {
       await this.hubsService.broadcastHubState(session.vehicles.current_hub_id);
     }
-    return updated;
+    return {
+      ...closed,
+      refund_amount: refundAmount,
+    };
   }
 }

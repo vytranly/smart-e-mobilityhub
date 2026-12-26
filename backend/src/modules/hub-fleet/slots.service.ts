@@ -78,8 +78,15 @@ export class SlotsService {
     expectedVersion?: number,
   ) {
     const db = tx || this.prisma;
-    const slot = await db.parking_slots.findUnique({ where: { id: slotId } });
+    const slot = await db.parking_slots.findUnique({
+      where: { id: slotId },
+      include: { charging_points: true },
+    });
     if (!slot) throw new NotFoundException('Không tìm thấy chỗ đỗ.');
+
+    if (targetStatus === 'AVAILABLE' && slot.charging_points?.status === 'CHARGING') {
+      throw new BadRequestException('Không thể chuyển ô đỗ về Trống khi trụ sạc tại ô này đang sạc.');
+    }
 
     this.fsm.assertTransition('PARKING_SLOT', slot.status, targetStatus);
 
@@ -144,6 +151,19 @@ export class SlotsService {
 
     if (updated.count === 0) {
       throw new ConflictException('Trụ sạc đã bị thay đổi bởi giao dịch khác, vui lòng thử lại.');
+    }
+
+    // Đồng bộ trạng thái ô đỗ gắn với trụ sạc để tránh lệch (ô Trống nhưng trụ Đang sạc)
+    if (targetStatus === 'CHARGING') {
+      await db.parking_slots.updateMany({
+        where: { id: charger.parking_slot_id, status: { in: ['AVAILABLE', 'RESERVED'] } },
+        data: { status: 'OCCUPIED', version: { increment: 1 } },
+      });
+    } else if (charger.status === 'CHARGING' && targetStatus === 'AVAILABLE') {
+      await db.parking_slots.updateMany({
+        where: { id: charger.parking_slot_id, status: 'OCCUPIED' },
+        data: { status: 'AVAILABLE', version: { increment: 1 } },
+      });
     }
 
     const fresh = await db.charging_points.findUnique({ where: { id: chargerId } });

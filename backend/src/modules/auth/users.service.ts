@@ -121,8 +121,10 @@ export class UsersService {
     if (vehicle.owner_id !== userId) {
       throw new ForbiddenException('Bạn không có quyền xóa xe này.');
     }
-    if (vehicle.status === 'CHARGING' || vehicle.status === 'RESERVED') {
-      throw new BadRequestException('Không thể xóa xe đang trong trạng thái giữ chỗ hoặc đang sạc.');
+    if (['CHARGING', 'RESERVED', 'IN_USE'].includes(vehicle.status) || vehicle.current_slot_id !== null) {
+      throw new BadRequestException(
+        'Không thể xóa xe đang sử dụng, giữ chỗ, đang sạc hoặc đang đỗ tại bãi.',
+      );
     }
 
     await this.prisma.vehicles.delete({ where: { id: vehicleId } });

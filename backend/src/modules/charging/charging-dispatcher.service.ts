@@ -93,6 +93,10 @@ export class ChargingDispatcherService {
 
     if (changed) {
       await this.hubsService.broadcastHubState(hubId);
+      const remainingQueue = await this.prisma.charging_sessions.count({
+        where: { status: 'QUEUED', vehicles: { current_hub_id: hubId } },
+      });
+      this.eventsGateway.emitChargingQueueUpdated(hubId.toString(), remainingQueue);
     }
     return { hub_id: hubId.toString(), dispatched: changed };
   }
@@ -111,9 +115,18 @@ export class ChargingDispatcherService {
           throw new Error('Trụ sạc đã được gán bởi tiến trình khác.');
         }
 
-        if (session.vehicles.ownership_type === 'SHARED' && session.vehicles.status === 'AVAILABLE') {
+        if (session.vehicles.status === 'AVAILABLE') {
           await this.vehiclesService.transitionStatus(tx, session.vehicle_id, 'CHARGING', session.vehicles.version);
         }
+        await tx.vehicles.update({
+          where: { id: session.vehicle_id },
+          data: { current_slot_id: point.parking_slot_id },
+        });
+
+        await tx.parking_slots.updateMany({
+          where: { id: point.parking_slot_id, status: { in: ['AVAILABLE', 'RESERVED'] } },
+          data: { status: 'OCCUPIED', version: { increment: 1 } },
+        });
 
         await tx.charging_sessions.update({
           where: { id: session.id },
@@ -125,6 +138,16 @@ export class ChargingDispatcherService {
           },
         });
       }, TX_OPTIONS);
+
+      if (session.vehicles.current_hub_id) {
+        this.eventsGateway.emitChargingStarted({
+          session_id: session.id.toString(),
+          vehicle_id: session.vehicle_id.toString(),
+          charger_id: point.id.toString(),
+          hub_id: session.vehicles.current_hub_id.toString(),
+          user_id: session.user_id?.toString() ?? null,
+        });
+      }
       return true;
     } catch (err) {
       this.logger.warn(`Bỏ qua gán trụ #${point.id} cho phiên #${session.id}: ${(err as Error).message}`);
@@ -149,15 +172,7 @@ export class ChargingDispatcherService {
       });
 
       await this.chargingService.releaseChargingResources(tx, session);
-
-      if (session.vehicles.ownership_type === 'PRIVATE' && session.user_id && energyKwh > 0) {
-        await this.billingService.settleCharging(tx, {
-          userId: session.user_id,
-          sessionId: session.id,
-          energyKwh,
-          startedAt: session.started_at ?? new Date(),
-        });
-      }
+      // Phiên sạc xe cá nhân đã thanh toán trước lúc tạo yêu cầu (prepayCharging), không trừ tiền lần 2.
     }, TX_OPTIONS);
 
     if (session.vehicles.current_hub_id) {
@@ -166,6 +181,7 @@ export class ChargingDispatcherService {
         charger_id: session.charging_point_id?.toString() ?? '',
         hub_id: session.vehicles.current_hub_id.toString(),
         battery_pct: session.vehicles.battery_pct,
+        user_id: session.user_id?.toString() ?? null,
       });
     }
   }
@@ -182,15 +198,18 @@ export class ChargingDispatcherService {
 
       await this.chargingService.releaseChargingResources(tx, session, { releaseCharger: false });
 
+      const nextBonus = (session.bonus_priority ?? 0) + CHARGING_CONSTANTS.FAULT_RECOVERY_PRIORITY_BONUS;
       await tx.charging_sessions.create({
         data: {
           vehicle_id: session.vehicle_id,
           user_id: session.user_id,
-          priority_score: Number(session.priority_score) + CHARGING_CONSTANTS.FAULT_RECOVERY_PRIORITY_BONUS,
+          priority_score: Math.min(130, Number(session.priority_score) + CHARGING_CONSTANTS.FAULT_RECOVERY_PRIORITY_BONUS),
           status: 'QUEUED',
           requested_at: new Date(),
           start_battery_pct: session.vehicles.battery_pct,
           target_battery_pct: session.target_battery_pct,
+          bonus_priority: nextBonus,
+          is_vip: session.is_vip ?? false,
         },
       });
     }, TX_OPTIONS);

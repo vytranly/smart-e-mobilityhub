@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { order_status } from '@prisma/client';
 import { TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { EventsGateway } from '../../common/websocket/events.gateway';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { SlotsService } from '../hub-fleet/slots.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
@@ -18,6 +19,7 @@ export class RedistributionService {
     private readonly vehiclesService: VehiclesService,
     private readonly slotsService: SlotsService,
     private readonly hubsService: HubsService,
+    private readonly eventsGateway: EventsGateway,
   ) {}
 
   private async findOrderOrThrow(
@@ -133,6 +135,12 @@ export class RedistributionService {
     }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(order.from_hub_id);
+    this.eventsGateway.emitRedistributionUpdated({
+      order_id: updated.id.toString(),
+      from_hub_id: order.from_hub_id.toString(),
+      to_hub_id: order.to_hub_id.toString(),
+      status: updated.status,
+    });
     return updated;
   }
 
@@ -173,6 +181,12 @@ export class RedistributionService {
       this.hubsService.broadcastHubState(order.from_hub_id),
       this.hubsService.broadcastHubState(order.to_hub_id),
     ]);
+    this.eventsGateway.emitRedistributionUpdated({
+      order_id: updated.id.toString(),
+      from_hub_id: order.from_hub_id.toString(),
+      to_hub_id: order.to_hub_id.toString(),
+      status: updated.status,
+    });
     return updated;
   }
 
@@ -202,6 +216,12 @@ export class RedistributionService {
     }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(order.from_hub_id);
+    this.eventsGateway.emitRedistributionUpdated({
+      order_id: updated.id.toString(),
+      from_hub_id: order.from_hub_id.toString(),
+      to_hub_id: order.to_hub_id.toString(),
+      status: updated.status,
+    });
     return updated;
   }
 }

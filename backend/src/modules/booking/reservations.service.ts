@@ -66,6 +66,11 @@ export class ReservationsService {
         if (!dto.parking_slot_id) throw new BadRequestException('Thiếu parking_slot_id.');
         const slotId = BigInt(dto.parking_slot_id);
 
+        const slot = await tx.parking_slots.findUnique({ where: { id: slotId } });
+        if (!slot || slot.hub_id !== hubId) {
+          throw new BadRequestException('Chỗ đỗ không tồn tại hoặc không thuộc Hub đã chọn.');
+        }
+
         await this.slotsService.transitionSlotStatus(tx, slotId, 'RESERVED', dto.expected_version);
 
         return tx.reservations.create({

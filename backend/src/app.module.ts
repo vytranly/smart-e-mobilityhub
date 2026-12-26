@@ -1,4 +1,4 @@
-﻿import { Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaModule } from './common/prisma/prisma.module';
@@ -11,6 +11,7 @@ import { ChargingModule } from './modules/charging/charging.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { BillingModule } from './modules/billing/billing.module';
 import { SimulationModule } from './modules/simulation/simulation.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -25,6 +26,7 @@ import { SimulationModule } from './modules/simulation/simulation.module';
     OperationsModule,
     BillingModule,
     SimulationModule,
+    AnalyticsModule,
   ],
 })
 export class AppModule {}

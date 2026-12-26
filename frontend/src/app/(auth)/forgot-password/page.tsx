@@ -6,9 +6,13 @@ import { useRouter } from 'next/navigation';
 import { AxiosError } from 'axios';
 import { AlertCircle, ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, RotateCcw } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useT } from '@/lib/i18n';
+import { useAuthStore } from '@/store/auth.store';
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
+  const setLanguage = useAuthStore((s) => s.setLanguage);
+  const { t, lang } = useT();
   const [step, setStep] = useState<1 | 2>(1);
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
@@ -85,16 +89,25 @@ export default function ForgotPasswordPage() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-8 dark:bg-slate-950">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="relative w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <button
+          type="button"
+          onClick={() => void setLanguage(lang === 'vi' ? 'en' : 'vi')}
+          className="absolute right-4 top-4 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+        >
+          {lang.toUpperCase()}
+        </button>
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-600 text-white">
             <KeyRound className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Quên mật khẩu</h1>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">{t('auth.forgotTitle')}</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             {step === 1
-              ? 'Nhập số điện thoại đã đăng ký để nhận mã OTP'
-              : `Nhập mã OTP gửi tới ${phone}`}
+              ? t('auth.forgotStep1Sub')
+              : lang === 'en'
+                ? `Enter the OTP sent to ${phone}`
+                : `Nhập mã OTP gửi tới ${phone}`}
           </p>
         </div>
 
@@ -114,7 +127,7 @@ export default function ForgotPasswordPage() {
 
         {devOtp && step === 2 && (
           <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300">
-            Mã OTP test (Dev): <strong className="text-sm tracking-widest">{devOtp}</strong>
+            {t('auth.devOtpBanner')}: <strong className="text-sm tracking-widest">{devOtp}</strong>
           </div>
         )}
 
@@ -122,7 +135,7 @@ export default function ForgotPasswordPage() {
           <form onSubmit={handleRequestOtp} className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
-                Số điện thoại *
+                {t('auth.phoneRequired')}
               </label>
               <input
                 type="tel"
@@ -139,14 +152,14 @@ export default function ForgotPasswordPage() {
               disabled={loading}
               className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
             >
-              {loading ? 'Đang gửi mã...' : 'Nhận mã OTP'}
+              {loading ? t('auth.sendingOtp') : t('auth.getOtp')}
             </button>
           </form>
         ) : (
           <form onSubmit={handleResetPassword} className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
-                Mã OTP (6 số) *
+                {t('auth.otpLabel')}
               </label>
               <input
                 type="text"
@@ -161,7 +174,7 @@ export default function ForgotPasswordPage() {
 
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
-                Mật khẩu mới * (tối thiểu 8 ký tự)
+                {t('auth.newPasswordMin')}
               </label>
               <div className="relative">
                 <input
@@ -188,7 +201,7 @@ export default function ForgotPasswordPage() {
               disabled={loading || resending}
               className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
             >
-              {loading ? 'Đang cập nhật...' : 'Đặt lại mật khẩu'}
+              {loading ? t('auth.updating') : t('auth.resetBtn')}
             </button>
 
             <div className="flex items-center justify-between pt-1 text-xs">
@@ -199,14 +212,14 @@ export default function ForgotPasswordPage() {
                 className="inline-flex items-center gap-1 font-medium text-emerald-600 hover:underline disabled:opacity-50 dark:text-emerald-400"
               >
                 <RotateCcw className={`h-3.5 w-3.5 ${resending ? 'animate-spin' : ''}`} />
-                {resending ? 'Đang gửi lại...' : 'Gửi lại mã OTP'}
+                {resending ? t('auth.sendingOtp') : t('auth.resendOtp')}
               </button>
               <button
                 type="button"
                 onClick={handleChangePhone}
                 className="font-medium text-slate-500 hover:text-slate-700 hover:underline dark:text-slate-400 dark:hover:text-slate-200"
               >
-                Đổi số điện thoại
+                {t('auth.changePhone')}
               </button>
             </div>
           </form>
@@ -218,7 +231,7 @@ export default function ForgotPasswordPage() {
             className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600 hover:underline"
           >
             <ArrowLeft className="h-4 w-4" />
-            Quay lại đăng nhập
+            {t('auth.backToLogin')}
           </Link>
         </div>
       </div>

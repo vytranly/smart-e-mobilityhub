@@ -42,31 +42,6 @@ export class BillingService {
     };
   }
 
-  async topup(userId: bigint, amount: number) {
-    return this.prisma.$transaction(async (tx) => {
-      const updatedUser = await tx.users.update({
-        where: { id: userId },
-        data: { wallet_balance: { increment: amount } },
-        select: { id: true, wallet_balance: true, green_points: true },
-      });
-
-      const transaction = await tx.transactions.create({
-        data: {
-          user_id: userId,
-          reference_type: 'TOPUP',
-          amount,
-          points_delta: 0,
-          status: 'SUCCESS',
-        },
-      });
-
-      return {
-        wallet_balance: Number(updatedUser.wallet_balance),
-        transaction,
-      };
-    }, TX_OPTIONS);
-  }
-
   /** Bước 1: Tạo giao dịch nạp tiền PENDING + dữ liệu QR giả lập */
   async initTopup(userId: bigint, amount: number) {
     const transaction = await this.prisma.transactions.create({
@@ -373,5 +348,146 @@ export class BillingService {
       bonus_green_points: incentive.bonus_points,
       applied_rules: incentive.applied_rules,
     };
+  }
+
+  /**
+   * Thanh toán TRƯỚC phí sạc xe cá nhân (chạy trong $transaction của ChargingService.createRequest).
+   * Kiểm tra số dư ví >= finalCost; nếu không đủ sẽ từ chối không cho vào hàng đợi sạc.
+   */
+  async prepayCharging(
+    tx: Prisma.TransactionClient,
+    params: {
+      userId: bigint;
+      sessionId: bigint;
+      estimatedEnergyKwh: number;
+      requestedAt: Date;
+    },
+  ) {
+    const { userId, sessionId, estimatedEnergyKwh, requestedAt } = params;
+
+    const baseCost = Math.round(estimatedEnergyKwh * BILLING_CONSTANTS.CHARGE_RATE_VND_PER_KWH);
+    const incentive = await this.incentivesService.evaluateChargingIncentives(tx, requestedAt);
+    const discountAmount = Math.round((baseCost * incentive.discount_pct) / 100);
+    const finalCost = Math.max(0, baseCost - discountAmount);
+
+    const user = await tx.users.findUnique({
+      where: { id: userId },
+      select: { wallet_balance: true, green_points: true },
+    });
+    const currentBalance = Number(user?.wallet_balance ?? 0);
+
+    if (currentBalance < finalCost) {
+      throw new BadRequestException(
+        `Số dư ví không đủ để thanh toán trước phí sạc (${finalCost.toLocaleString('vi-VN')} VND, hiện có ${currentBalance.toLocaleString('vi-VN')} VND). Vui lòng nạp thêm tiền.`,
+      );
+    }
+
+    const updatedUser = await tx.users.update({
+      where: { id: userId },
+      data: {
+        wallet_balance: currentBalance - finalCost,
+        green_points: { increment: incentive.bonus_points },
+      },
+      select: { wallet_balance: true, green_points: true },
+    });
+
+    await tx.transactions.create({
+      data: {
+        user_id: userId,
+        reference_type: 'CHARGING',
+        reference_id: sessionId,
+        amount: -finalCost,
+        points_delta: 0,
+        status: 'SUCCESS',
+      },
+    });
+
+    if (incentive.bonus_points > 0) {
+      await tx.transactions.create({
+        data: {
+          user_id: userId,
+          reference_type: 'INCENTIVE',
+          reference_id: sessionId,
+          amount: 0,
+          points_delta: incentive.bonus_points,
+          status: 'SUCCESS',
+        },
+      });
+    }
+
+    return {
+      estimated_energy_kwh: estimatedEnergyKwh,
+      base_cost: baseCost,
+      discount_pct: incentive.discount_pct,
+      final_cost: finalCost,
+      bonus_green_points: incentive.bonus_points,
+      wallet_balance: Number(updatedUser.wallet_balance),
+      applied_rules: incentive.applied_rules,
+    };
+  }
+
+  /**
+   * Hoàn tiền phần pin chưa sạc khi hủy chờ (100%) hoặc dừng sạc sớm (tính theo tỷ lệ chưa nạp).
+   */
+  async refundCharging(
+    tx: Prisma.TransactionClient,
+    params: {
+      userId: bigint;
+      sessionId: bigint;
+      startBatteryPct: number;
+      currentBatteryPct: number;
+      targetBatteryPct: number;
+    },
+  ): Promise<{ refund_amount: number }> {
+    const { userId, sessionId, startBatteryPct, currentBatteryPct, targetBatteryPct } = params;
+
+    const prepaidTx = await tx.transactions.findFirst({
+      where: {
+        user_id: userId,
+        reference_type: 'CHARGING',
+        reference_id: sessionId,
+        status: 'SUCCESS',
+        amount: { lt: 0 },
+      },
+    });
+    if (!prepaidTx) return { refund_amount: 0 };
+
+    // Chống hoàn tiền 2 lần (Idempotency)
+    const existingRefund = await tx.transactions.findFirst({
+      where: {
+        user_id: userId,
+        reference_type: 'CHARGING',
+        reference_id: sessionId,
+        status: 'SUCCESS',
+        amount: { gt: 0 },
+      },
+    });
+    if (existingRefund) return { refund_amount: 0 };
+
+    const prepaidAmount = Math.abs(Number(prepaidTx.amount));
+    const plannedDelta = Math.max(1, targetBatteryPct - startBatteryPct);
+    const actualDelta = Math.max(0, currentBatteryPct - startBatteryPct);
+    const unusedRatio = Math.max(0, Math.min(1, (plannedDelta - actualDelta) / plannedDelta));
+    const refundAmount = Math.round(prepaidAmount * unusedRatio);
+
+    if (refundAmount <= 0) return { refund_amount: 0 };
+
+    await tx.users.update({
+      where: { id: userId },
+      data: { wallet_balance: { increment: refundAmount } },
+    });
+
+    await tx.transactions.create({
+      data: {
+        user_id: userId,
+        reference_type: 'CHARGING',
+        reference_id: sessionId,
+        amount: refundAmount,
+        points_delta: 0,
+        status: 'SUCCESS',
+      },
+    });
+
+    return { refund_amount: refundAmount };
   }
 }

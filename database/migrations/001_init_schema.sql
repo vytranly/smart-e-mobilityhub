@@ -22,7 +22,7 @@ CREATE TYPE incident_status AS ENUM ('OPEN', 'IN_PROGRESS', 'RESOLVED');
 
 CREATE TYPE incentive_rule_type AS ENUM ('RETURN_LOW_HUB', 'OFF_PEAK_CHARGE');
 CREATE TYPE transaction_ref_type AS ENUM ('TRIP', 'CHARGING', 'TOPUP', 'INCENTIVE');
-CREATE TYPE transaction_status AS ENUM ('SUCCESS', 'FAILED');
+CREATE TYPE transaction_status AS ENUM ('SUCCESS', 'FAILED', 'PENDING');
 
 -- ============================================================================
 -- NHÓM 1: TÀI KHOẢN & HẠ TẦNG MẠNG LƯỚI (Module 1, 2)
@@ -30,10 +30,10 @@ CREATE TYPE transaction_status AS ENUM ('SUCCESS', 'FAILED');
 
 CREATE TABLE users (
     id BIGSERIAL PRIMARY KEY,
-    email VARCHAR(255) NOT NULL UNIQUE,
+    email VARCHAR(255),
     password_hash VARCHAR(255) NOT NULL,
     full_name VARCHAR(150) NOT NULL,
-    student_id VARCHAR(50) UNIQUE,
+    phone VARCHAR(20) NOT NULL UNIQUE,
     role user_role NOT NULL DEFAULT 'STUDENT',
     wallet_balance NUMERIC(12, 2) NOT NULL DEFAULT 0.00 CHECK (wallet_balance >= 0),
     green_points INT NOT NULL DEFAULT 0 CHECK (green_points >= 0),
@@ -135,7 +135,9 @@ CREATE TABLE charging_sessions (
     ended_at TIMESTAMPTZ,
     start_battery_pct INT NOT NULL CHECK (start_battery_pct BETWEEN 0 AND 100),
     target_battery_pct INT NOT NULL DEFAULT 90 CHECK (target_battery_pct BETWEEN 1 AND 100),
-    energy_kwh DECIMAL(8, 3) NOT NULL DEFAULT 0.000 CHECK (energy_kwh >= 0)
+    energy_kwh DECIMAL(8, 3) NOT NULL DEFAULT 0.000 CHECK (energy_kwh >= 0),
+    bonus_priority INT NOT NULL DEFAULT 0,
+    is_vip BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- ============================================================================

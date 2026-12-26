@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { incident_severity, incident_status, incident_target_type, Prisma } from '@prisma/client';
 import { TX_OPTIONS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { EventsGateway } from '../../common/websocket/events.gateway';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { SlotsService } from '../hub-fleet/slots.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
@@ -15,6 +16,7 @@ export class IncidentsService {
     private readonly vehiclesService: VehiclesService,
     private readonly slotsService: SlotsService,
     private readonly hubsService: HubsService,
+    private readonly eventsGateway: EventsGateway,
   ) {}
 
   private async isolateTargetDevice(
@@ -113,11 +115,63 @@ export class IncidentsService {
     }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(hubId);
+    this.eventsGateway.emitIncidentUpdated({
+      incident_id: incident.id.toString(),
+      hub_id: hubId.toString(),
+      status: incident.status,
+      severity: incident.severity,
+      reported_by: userId.toString(),
+    });
     return incident;
   }
 
+  private async attachTargetLabels<T extends { target_type: incident_target_type; target_id: bigint }>(
+    rows: T[],
+  ): Promise<Array<T & { target_label: string }>> {
+    if (rows.length === 0) return [];
+
+    const vehicleIds = rows.filter((r) => r.target_type === 'VEHICLE').map((r) => r.target_id);
+    const slotIds = rows.filter((r) => r.target_type === 'PARKING_SLOT').map((r) => r.target_id);
+    const chargerIds = rows.filter((r) => r.target_type === 'CHARGING_POINT').map((r) => r.target_id);
+
+    const [vehicles, slots, chargers] = await Promise.all([
+      vehicleIds.length
+        ? this.prisma.vehicles.findMany({ where: { id: { in: vehicleIds } }, select: { id: true, code: true } })
+        : Promise.resolve([]),
+      slotIds.length
+        ? this.prisma.parking_slots.findMany({ where: { id: { in: slotIds } }, select: { id: true, slot_code: true } })
+        : Promise.resolve([]),
+      chargerIds.length
+        ? this.prisma.charging_points.findMany({
+            where: { id: { in: chargerIds } },
+            select: { id: true, parking_slots: { select: { slot_code: true } } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const vehicleMap = new Map(vehicles.map((v) => [v.id.toString(), v.code]));
+    const slotMap = new Map(slots.map((s) => [s.id.toString(), s.slot_code]));
+    const chargerMap = new Map(
+      chargers.map((c) => [
+        c.id.toString(),
+        c.parking_slots?.slot_code ? `#${c.id} (${c.parking_slots.slot_code})` : `#${c.id}`,
+      ]),
+    );
+
+    return rows.map((r) => {
+      const key = r.target_id.toString();
+      const target_label =
+        r.target_type === 'VEHICLE'
+          ? (vehicleMap.get(key) ?? `#${key}`)
+          : r.target_type === 'PARKING_SLOT'
+            ? (slotMap.get(key) ?? `#${key}`)
+            : (chargerMap.get(key) ?? `#${key}`);
+      return { ...r, target_label };
+    });
+  }
+
   async findAll(filters: { hubId?: bigint; status?: incident_status; severity?: incident_severity }) {
-    return this.prisma.incidents.findMany({
+    const rows = await this.prisma.incidents.findMany({
       where: {
         ...(filters.hubId && { hub_id: filters.hubId }),
         ...(filters.status && { status: filters.status }),
@@ -126,14 +180,16 @@ export class IncidentsService {
       include: { hubs: true, users: { select: { id: true, full_name: true, phone: true, role: true } } },
       orderBy: { created_at: 'desc' },
     });
+    return this.attachTargetLabels(rows);
   }
 
   async findMine(userId: bigint) {
-    return this.prisma.incidents.findMany({
+    const rows = await this.prisma.incidents.findMany({
       where: { reported_by: userId },
       include: { hubs: true },
       orderBy: { created_at: 'desc' },
     });
+    return this.attachTargetLabels(rows);
   }
 
   async updateStatus(incidentId: bigint, dto: UpdateIncidentStatusDto) {
@@ -159,6 +215,13 @@ export class IncidentsService {
     }, TX_OPTIONS);
 
     await this.hubsService.broadcastHubState(incident.hub_id);
+    this.eventsGateway.emitIncidentUpdated({
+      incident_id: updated.id.toString(),
+      hub_id: updated.hub_id.toString(),
+      status: updated.status,
+      severity: updated.severity,
+      reported_by: updated.reported_by.toString(),
+    });
     return updated;
   }
 }

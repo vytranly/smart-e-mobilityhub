@@ -1,12 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   BILLING_CONSTANTS,
   BOOKING_CONSTANTS,
+  CHARGING_CONSTANTS,
   TX_OPTIONS,
 } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { BillingService } from '../billing/billing.service';
+import { ChargingService } from '../charging/charging.service';
 import { HubsService } from '../hub-fleet/hubs.service';
 import { SlotsService } from '../hub-fleet/slots.service';
 import { VehiclesService } from '../hub-fleet/vehicles.service';
@@ -21,12 +23,15 @@ interface ResolvedStartTarget {
 
 @Injectable()
 export class TripsService {
+  private readonly logger = new Logger(TripsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly vehiclesService: VehiclesService,
     private readonly slotsService: SlotsService,
     private readonly hubsService: HubsService,
     private readonly billingService: BillingService,
+    private readonly chargingService: ChargingService,
   ) {}
 
   private async resolveStartFromReservation(
@@ -214,6 +219,22 @@ export class TripsService {
       return { completedTrip: updatedTrip, settlement: billingResult };
     }, TX_OPTIONS);
 
+    // Tự động đẩy xe SHARED pin < 30% vào hàng đợi sạc (Module 5)
+    let autoQueuedCharging = false;
+    if (
+      trip.vehicles.ownership_type === 'SHARED' &&
+      trip.vehicles.battery_pct < CHARGING_CONSTANTS.AUTO_CHARGE_THRESHOLD_PCT
+    ) {
+      try {
+        await this.chargingService.enqueueSharedVehicle(endHubId, trip.vehicle_id);
+        autoQueuedCharging = true;
+      } catch (err) {
+        this.logger.warn(
+          `Không thể tự động xếp hàng sạc cho xe #${trip.vehicle_id}: ${(err as Error).message}`,
+        );
+      }
+    }
+
     await this.hubsService.broadcastHubState(endHubId);
     if (trip.start_hub_id !== endHubId) {
       await this.hubsService.broadcastHubState(trip.start_hub_id);
@@ -225,15 +246,55 @@ export class TripsService {
       distance_km: distanceKm,
       total_cost: settlement.final_cost,
       earned_green_points: settlement.total_green_points,
+      auto_queued_charging: autoQueuedCharging,
       settlement,
     };
   }
 
   async findMyTrips(userId: bigint) {
-    return this.prisma.trips.findMany({
+    const trips = await this.prisma.trips.findMany({
       where: { user_id: userId },
       include: { vehicles: true },
       orderBy: { start_time: 'desc' },
+    });
+
+    if (trips.length === 0) return [];
+
+    const tripIds = trips.map((t) => t.id);
+    const txs = await this.prisma.transactions.findMany({
+      where: {
+        user_id: userId,
+        reference_type: 'TRIP',
+        reference_id: { in: tripIds },
+        status: 'SUCCESS',
+      },
+      select: { reference_id: true, amount: true },
+    });
+    const txCostMap = new Map<string, number>();
+    for (const tx of txs) {
+      if (tx.reference_id !== null) {
+        txCostMap.set(tx.reference_id.toString(), Math.abs(Number(tx.amount)));
+      }
+    }
+
+    return trips.map((t) => {
+      const durationMin =
+        t.end_time && t.start_time
+          ? Math.max(1, Math.ceil((t.end_time.getTime() - t.start_time.getTime()) / 60000))
+          : undefined;
+      let totalCost = txCostMap.get(t.id.toString());
+      if (totalCost === undefined && t.status === 'COMPLETED' && durationMin !== undefined) {
+        const rate =
+          t.vehicles?.vehicle_type === 'E_MOTO'
+            ? BILLING_CONSTANTS.TRIP_RATES.E_MOTO
+            : BILLING_CONSTANTS.TRIP_RATES.E_BIKE;
+        totalCost = rate.unlock + durationMin * rate.perMin;
+      }
+      return {
+        ...t,
+        duration_minutes: durationMin,
+        total_cost: totalCost,
+      };
     });
   }
 }

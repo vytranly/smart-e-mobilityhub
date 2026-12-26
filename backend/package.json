@@ -4,6 +4,10 @@
   "scripts": {
     "start:dev": "nest start --watch",
     "build": "nest build",
+    "lint": "eslint \"src/**/*.ts\"",
+    "test": "jest",
+    "test:e2e": "jest --config ./test/jest-e2e.json --runInBand --forceExit",
+    "seed": "ts-node prisma/seed.ts",
     "prisma:pull": "prisma db pull",
     "prisma:generate": "prisma generate"
   },
@@ -24,17 +28,25 @@
     "class-validator": "^0.14.1",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
-    "socket.io": "^4.7.5"
+    "socket.io": "^4.7.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@nestjs/cli": "^10.3.0",
+    "@nestjs/testing": "^10.4.22",
     "@types/bcrypt": "^6.0.0",
+    "@types/jest": "^30.0.0",
     "@types/passport-jwt": "^4.0.2",
+    "@types/supertest": "^7.2.1",
     "eslint": "^10.16.0",
     "eslint-plugin-sonarjs": "^4.2.3",
     "globals": "^17.15.0",
+    "jest": "^30.5.2",
     "prisma": "^5.22.0",
+    "supertest": "^7.3.2",
+    "ts-jest": "^29.4.15",
+    "ts-node": "^10.9.2",
     "typescript": "^5.4.0",
     "typescript-eslint": "^8.75.0"
   }

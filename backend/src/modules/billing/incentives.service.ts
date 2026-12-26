@@ -1,9 +1,31 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { incentive_rules, Prisma } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { incentive_rule_type, incentive_rules, Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { BILLING_CONSTANTS } from '../../common/constants/business.constants';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { CreateIncentiveRuleDto } from './dto/create-incentive-rule.dto';
 import { UpdateIncentiveRuleDto } from './dto/update-incentive-rule.dto';
+
+export const ReturnLowHubConditionSchema = z
+  .object({
+    max_occupancy_pct: z.number().min(0).max(100).optional(),
+    max_available_vehicles: z.number().int().min(0).optional(),
+  })
+  .strict()
+  .refine(
+    (v) => v.max_occupancy_pct !== undefined || v.max_available_vehicles !== undefined,
+    { message: 'RETURN_LOW_HUB yêu cầu ít nhất max_occupancy_pct hoặc max_available_vehicles.' },
+  );
+
+export const OffPeakChargeConditionSchema = z
+  .object({
+    start_hour: z.number().int().min(0).max(23),
+    end_hour: z.number().int().min(0).max(23),
+  })
+  .strict()
+  .refine((v) => v.start_hour !== v.end_hour, {
+    message: 'start_hour và end_hour không được trùng nhau.',
+  });
 
 export interface IncentiveEvaluationResult {
   discount_pct: number;
@@ -24,12 +46,24 @@ export class IncentivesService {
     });
   }
 
+  validateConditionJson(ruleType: incentive_rule_type, conditionJson: unknown): Record<string, number> {
+    const schema =
+      ruleType === 'RETURN_LOW_HUB' ? ReturnLowHubConditionSchema : OffPeakChargeConditionSchema;
+    const parsed = schema.safeParse(conditionJson);
+    if (!parsed.success) {
+      const msg = parsed.error.issues.map((i) => `${i.path.join('.') || 'condition_json'}: ${i.message}`).join('; ');
+      throw new BadRequestException(`condition_json không hợp lệ cho ${ruleType}: ${msg}`);
+    }
+    return parsed.data as Record<string, number>;
+  }
+
   async create(dto: CreateIncentiveRuleDto) {
+    const validCondition = this.validateConditionJson(dto.rule_type, dto.condition_json);
     return this.prisma.incentive_rules.create({
       data: {
         rule_name: dto.rule_name,
         rule_type: dto.rule_type,
-        condition_json: dto.condition_json as Prisma.InputJsonValue,
+        condition_json: validCondition as Prisma.InputJsonValue,
         reward_points: dto.reward_points ?? 0,
         discount_pct: dto.discount_pct ?? 0,
         is_active: dto.is_active ?? true,
@@ -41,11 +75,16 @@ export class IncentivesService {
     const existing = await this.prisma.incentive_rules.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Không tìm thấy luật khuyến khích.');
 
+    let validCondition: Prisma.InputJsonValue | undefined;
+    if (dto.condition_json !== undefined) {
+      validCondition = this.validateConditionJson(existing.rule_type, dto.condition_json) as Prisma.InputJsonValue;
+    }
+
     return this.prisma.incentive_rules.update({
       where: { id },
       data: {
         ...(dto.rule_name !== undefined && { rule_name: dto.rule_name }),
-        ...(dto.condition_json !== undefined && { condition_json: dto.condition_json as Prisma.InputJsonValue }),
+        ...(validCondition !== undefined && { condition_json: validCondition }),
         ...(dto.reward_points !== undefined && { reward_points: dto.reward_points }),
         ...(dto.discount_pct !== undefined && { discount_pct: dto.discount_pct }),
         ...(dto.is_active !== undefined && { is_active: dto.is_active }),

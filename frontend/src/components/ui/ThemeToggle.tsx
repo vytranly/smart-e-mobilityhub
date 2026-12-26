@@ -2,21 +2,26 @@
 
 import { useEffect, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
+import { useAuthStore } from '@/store/auth.store';
 
 export function ThemeToggle() {
   const [mounted, setMounted] = useState(false);
   const [isDark, setIsDark] = useState(false);
+  const updateUiConfig = useAuthStore((s) => s.updateUiConfig);
+  const userTheme = useAuthStore((s) => s.user?.ui_config?.theme);
 
   useEffect(() => {
     setMounted(true);
     setIsDark(document.documentElement.classList.contains('dark'));
-  }, []);
+  }, [userTheme]);
 
   const toggleTheme = () => {
     const nextDark = !isDark;
+    const nextTheme = nextDark ? 'dark' : 'light';
     setIsDark(nextDark);
     document.documentElement.classList.toggle('dark', nextDark);
-    localStorage.setItem('theme', nextDark ? 'dark' : 'light');
+    localStorage.setItem('theme', nextTheme);
+    void updateUiConfig({ theme: nextTheme });
   };
 
   if (!mounted) {

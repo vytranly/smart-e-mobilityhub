@@ -7,7 +7,7 @@ export class PriorityEngineService {
   constructor(private readonly prisma: PrismaService) {}
 
   /** Hàm thuần tính điểm ưu tiên trong RAM (không gọi DB) */
-  private computeScoreSync(params: {
+  computeScoreSync(params: {
     batteryPct: number;
     ownershipType: string;
     isVip: boolean;
@@ -94,6 +94,8 @@ export class PriorityEngineService {
         id: true,
         vehicle_id: true,
         requested_at: true,
+        bonus_priority: true,
+        is_vip: true,
         vehicles: { select: { battery_pct: true, ownership_type: true } },
       },
     });
@@ -128,10 +130,11 @@ export class PriorityEngineService {
       const newScore = this.computeScoreSync({
         batteryPct: item.vehicles.battery_pct,
         ownershipType: item.vehicles.ownership_type,
-        isVip: false,
+        isVip: item.is_vip,
         requestedAt: item.requested_at,
         hasUpcomingReservation: reservedVehicleSet.has(item.vehicle_id),
         isHubLowFleet,
+        bonusPriority: item.bonus_priority,
       });
 
       return this.prisma.charging_sessions.update({

@@ -13,6 +13,7 @@ export class OperationsService {
   async getDashboard() {
     const [
       hubs,
+      slotGroups,
       vehicleGroups,
       chargerGroups,
       queuedSessions,
@@ -21,6 +22,10 @@ export class OperationsService {
       ongoingTrips,
     ] = await Promise.all([
       this.prisma.hubs.findMany({ orderBy: { id: 'asc' } }),
+      this.prisma.parking_slots.groupBy({
+        by: ['hub_id', 'status'],
+        _count: { _all: true },
+      }),
       this.prisma.vehicles.groupBy({
         by: ['current_hub_id', 'status', 'ownership_type'],
         _count: { _all: true },
@@ -38,6 +43,17 @@ export class OperationsService {
       this.prisma.redistribution_orders.count({ where: { status: { in: ['PENDING', 'IN_PROGRESS'] } } }),
       this.prisma.trips.count({ where: { status: 'ONGOING' } }),
     ]);
+
+    // 0. Gom nhóm thống kê chỗ đỗ theo Hub (đồng nhất công thức với HubsService)
+    const hubSlotStats = new Map<bigint, { total: number; available: number; used: number }>();
+    for (const g of slotGroups) {
+      const count = g._count._all;
+      const current = hubSlotStats.get(g.hub_id) ?? { total: 0, available: 0, used: 0 };
+      current.total += count;
+      if (g.status === 'AVAILABLE') current.available += count;
+      if (g.status === 'OCCUPIED' || g.status === 'RESERVED') current.used += count;
+      hubSlotStats.set(g.hub_id, current);
+    }
 
     // 1. Gom nhóm thống kê xe theo Hub + toàn hệ thống (O(G))
     let totalVehicles = 0;
@@ -104,14 +120,17 @@ export class OperationsService {
     }> = [];
 
     const hubMetrics = hubs.map((hub) => {
+      const sStat = hubSlotStats.get(hub.id) ?? { total: 0, available: 0, used: 0 };
       const vStat = hubVehicleStats.get(hub.id) ?? { total: 0, sharedAvailable: 0, weightedBatterySum: 0 };
       const cStat = hubChargerStats.get(hub.id) ?? { total: 0, available: 0, faulty: 0 };
       const queueLen = hubQueueMap.get(hub.id) ?? 0;
 
       const occupancyPct =
-        hub.max_parking_capacity > 0
-          ? Number(((vStat.total / hub.max_parking_capacity) * 100).toFixed(2))
-          : 0;
+        sStat.total > 0
+          ? Number(((sStat.used / sStat.total) * 100).toFixed(2))
+          : hub.max_parking_capacity > 0
+            ? Number(((vStat.total / hub.max_parking_capacity) * 100).toFixed(2))
+            : 0;
 
       const avgBatteryPct =
         vStat.total > 0 ? Number((vStat.weightedBatterySum / vStat.total).toFixed(2)) : 0;
@@ -161,6 +180,8 @@ export class OperationsService {
         status: hub.status,
         health_status: healthStatus,
         occupancy_pct: occupancyPct,
+        total_slots: sStat.total,
+        available_slots: sStat.available,
         total_vehicles: vStat.total,
         available_vehicles: vStat.sharedAvailable,
         total_chargers: cStat.total,

@@ -30,3 +30,14 @@ input[type='password']::-ms-reveal,
 input[type='password']::-ms-clear {
   display: none;
 }
+
+/* Đảm bảo tile Leaflet không bị Tailwind v4 Preflight (max-width: 100%; height: auto) làm biến dạng */
+.leaflet-container img,
+.leaflet-container .leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.leaflet-container {
+  font-family: inherit;
+}

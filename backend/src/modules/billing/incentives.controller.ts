@@ -8,29 +8,34 @@ import { UpdateIncentiveRuleDto } from './dto/update-incentive-rule.dto';
 import { IncentivesService } from './incentives.service';
 
 @ApiTags('Green Incentives')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('incentives')
 export class IncentivesController {
   constructor(private readonly incentivesService: IncentivesService) {}
 
   @Get('rules')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   findAll(@Query('active') active?: string) {
     return this.incentivesService.findAll(active === 'true');
   }
 
   @Post('rules')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OPERATOR')
   create(@Body() dto: CreateIncentiveRuleDto) {
     return this.incentivesService.create(dto);
   }
 
   @Patch('rules/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('OPERATOR')
   update(@Param('id') id: string, @Body() dto: UpdateIncentiveRuleDto) {
     return this.incentivesService.update(BigInt(id), dto);
   }
 
+  /** Public: cho phép khách và sinh viên xem ưu đãi tại Hub trên trang khám phá */
   @Get('hubs/:hubId/preview')
   previewHub(@Param('hubId') hubId: string) {
     return this.incentivesService.previewHubReturnIncentive(BigInt(hubId));

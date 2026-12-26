@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { AxiosError } from 'axios';
+import QRCode from 'qrcode';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -11,12 +12,12 @@ import {
   Copy,
   Leaf,
   Loader2,
-  PlusCircle,
   Wallet,
   Webhook,
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { formatCurrency, formatShortDateTime, useT } from '@/lib/i18n';
 import { useAuthStore } from '@/store/auth.store';
 
 interface WalletTransaction {
@@ -44,20 +45,22 @@ const formatCountdown = (seconds: number) => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
-const getTransactionLabel = (tx: WalletTransaction, isPositive: boolean) => {
-  const refType = (tx.reference_type || '').toUpperCase();
-  const map: Record<string, string> = {
-    TOPUP: 'Nạp tiền vào ví',
-    TRIP: 'Thanh toán chuyến đi',
-    CHARGING: 'Thanh toán sạc xe',
-    INCENTIVE: tx.amount > 0 ? 'Đổi Điểm Xanh sang tiền' : 'Thưởng Điểm Xanh',
-  };
-  return map[refType] || (isPositive ? 'Nạp tiền vào ví' : 'Thanh toán dịch vụ');
-};
-
 export function StudentWalletClient() {
   const { user, fetchMe } = useAuthStore();
+  const { t, lang } = useT();
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [historyTab, setHistoryTab] = useState<'wallet' | 'points'>('wallet');
+
+  const getTransactionLabel = (tx: WalletTransaction, isPositive: boolean) => {
+    const refType = (tx.reference_type || '').toUpperCase();
+    const map: Record<string, string> = {
+      TOPUP: t('wallet.txTopup'),
+      TRIP: t('wallet.txTrip'),
+      CHARGING: isPositive ? t('wallet.txChargingRefund') : t('wallet.txCharging'),
+      INCENTIVE: (tx.points_delta ?? 0) < 0 ? t('wallet.txPointsUsed') : t('wallet.txPointsEarned'),
+    };
+    return map[refType] || (isPositive ? t('wallet.txTopup') : t('wallet.txOther'));
+  };
   const [loading, setLoading] = useState(true);
   const [topUpLoading, setTopUpLoading] = useState(false);
   const [customAmount, setCustomAmount] = useState('');
@@ -65,6 +68,7 @@ export function StudentWalletClient() {
 
   // State cho Modal VietQR
   const [pendingTopUp, setPendingTopUp] = useState<PendingTopUp | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [countdown, setCountdown] = useState(0);
   const [webhookLoading, setWebhookLoading] = useState(false);
   const [paymentDone, setPaymentDone] = useState(false);
@@ -82,6 +86,17 @@ export function StudentWalletClient() {
   useEffect(() => {
     void loadTransactions().finally(() => setLoading(false));
   }, [loadTransactions]);
+
+  // Render mã QR cục bộ (không phụ thuộc API bên thứ 3)
+  useEffect(() => {
+    if (!pendingTopUp?.qr_payload) {
+      setQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(pendingTopUp.qr_payload, { width: 200, margin: 1 })
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(''));
+  }, [pendingTopUp?.qr_payload]);
 
   // Đếm ngược thời hạn QR trong Modal
   useEffect(() => {
@@ -179,21 +194,22 @@ export function StudentWalletClient() {
           <div>
             <p className="flex items-center gap-1.5 text-xs text-emerald-100">
               <Wallet className="h-4 w-4" />
-              Số dư ví hiện tại
+              {t('wallet.balance')}
             </p>
             <p className="mt-1 text-2xl font-bold">
-              {Number(user?.wallet_balance ?? 0).toLocaleString('vi-VN')}đ
+              {formatCurrency(Number(user?.wallet_balance ?? 0), lang)}
             </p>
           </div>
 
           <div className="rounded-xl bg-white/15 px-3 py-2 text-right backdrop-blur">
             <p className="flex items-center justify-end gap-1 text-[11px] text-emerald-100">
               <Leaf className="h-3.5 w-3.5" />
-              Điểm Xanh
+              {t('common.greenPoints')}
             </p>
             <p className="text-base font-bold">
-              {Number(user?.green_points ?? 0).toLocaleString('vi-VN')}
+              {Number(user?.green_points ?? 0).toLocaleString(lang === 'en' ? 'en-US' : 'vi-VN')}
             </p>
+            <p className="text-[10px] text-emerald-100/90">{t('wallet.pointsUsageHint')}</p>
           </div>
         </div>
 
@@ -205,9 +221,9 @@ export function StudentWalletClient() {
               type="button"
               disabled={topUpLoading}
               onClick={() => void handleInitTopUp(amt)}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-white/20 py-2 text-xs font-semibold text-white transition hover:bg-white/30 disabled:opacity-50"
+              className="inline-flex flex-1 items-center justify-center rounded-xl bg-white/20 py-2 text-xs font-semibold text-white transition hover:bg-white/30 disabled:opacity-50"
             >
-              <PlusCircle className="h-3.5 w-3.5" />+{amt / 1000}k
+              +{formatCurrency(amt, lang)}
             </button>
           ))}
         </div>
@@ -221,7 +237,7 @@ export function StudentWalletClient() {
             required
             value={customAmount}
             onChange={(e) => setCustomAmount(e.target.value)}
-            placeholder="Nhập số tiền (tối thiểu 10.000đ)"
+            placeholder={t('wallet.customPlaceholder')}
             className="min-w-0 flex-1 rounded-xl border border-white/25 bg-white/15 px-3 py-2 text-xs text-white placeholder:text-emerald-100/80 focus:border-white focus:outline-none"
           />
           <button
@@ -229,7 +245,7 @@ export function StudentWalletClient() {
             disabled={topUpLoading || !customAmount}
             className="shrink-0 rounded-xl bg-white px-4 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
           >
-            {topUpLoading ? 'Đang tạo...' : 'Nạp tiền'}
+            {topUpLoading ? t('wallet.creating') : t('wallet.topUp')}
           </button>
         </form>
       </section>
@@ -246,65 +262,151 @@ export function StudentWalletClient() {
         </div>
       )}
 
-      {/* Lịch sử giao dịch */}
+      {/* Lịch sử giao dịch tách 2 tab: Ví tiền / Điểm Xanh */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <h3 className="mb-3 text-sm font-bold">Lịch sử giao dịch</h3>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold">{t('wallet.history')}</h3>
+          <div className="flex rounded-xl bg-slate-100 p-0.5 text-xs dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setHistoryTab('wallet')}
+              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                historyTab === 'wallet'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+              }`}
+            >
+              {t('wallet.tabMoney')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryTab('points')}
+              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                historyTab === 'points'
+                  ? 'bg-white text-emerald-700 shadow-sm dark:bg-slate-700 dark:text-emerald-400'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400'
+              }`}
+            >
+              {t('wallet.tabPoints')}
+            </button>
+          </div>
+        </div>
 
         {loading ? (
-          <p className="py-6 text-center text-xs text-slate-500">Đang tải giao dịch...</p>
-        ) : transactions.length === 0 ? (
-          <p className="py-6 text-center text-xs text-slate-500">Chưa có giao dịch nào.</p>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {transactions.map((tx) => {
-              const isPositive = Number(tx.amount) >= 0;
-              return (
-                <div key={tx.id} className="flex items-center justify-between gap-2 py-3">
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        isPositive
-                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
-                          : 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
-                      }`}
-                    >
-                      {isPositive ? (
-                        <ArrowDownLeft className="h-4 w-4" />
-                      ) : (
-                        <ArrowUpRight className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <p className="text-xs font-semibold">
-                          {getTransactionLabel(tx, isPositive)}
-                        </p>
-                        {tx.status === 'PENDING' && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-400">
-                            Chờ ngân hàng
-                          </span>
-                        )}
+          <p className="py-6 text-center text-xs text-slate-500">{t('common.loading')}</p>
+        ) : historyTab === 'wallet' ? (
+          (() => {
+            const walletTxs = transactions.filter((tx) => Number(tx.amount) !== 0);
+            if (walletTxs.length === 0) {
+              return <p className="py-6 text-center text-xs text-slate-500">{t('wallet.noTx')}</p>;
+            }
+            return (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {walletTxs.map((tx) => {
+                  const isPositive = Number(tx.amount) > 0;
+                  return (
+                    <div key={tx.id} className="flex items-center justify-between gap-2 py-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                            isPositive
+                              ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                              : 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
+                          }`}
+                        >
+                          {isPositive ? (
+                            <ArrowDownLeft className="h-4 w-4" />
+                          ) : (
+                            <ArrowUpRight className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-xs font-semibold">
+                              {getTransactionLabel(tx, isPositive)}
+                            </p>
+                            {tx.status === 'PENDING' && (
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950 dark:text-amber-400">
+                                {t('wallet.pendingBank')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            {formatShortDateTime(tx.created_at)}
+                          </p>
+                        </div>
                       </div>
-                      <p className="text-[11px] text-slate-500">
-                        {new Date(tx.created_at).toLocaleString('vi-VN')}
-                      </p>
-                    </div>
-                  </div>
 
-                  <span
-                    className={`text-xs font-bold ${
-                      isPositive
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {isPositive ? '+' : '-'}
-                    {Math.abs(Number(tx.amount)).toLocaleString('vi-VN')}đ
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                      <span
+                        className={`text-xs font-bold ${
+                          isPositive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {isPositive ? '+' : '-'}
+                        {formatCurrency(Math.abs(Number(tx.amount)), lang)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()
+        ) : (
+          (() => {
+            const pointTxs = transactions.filter((tx) => (tx.points_delta ?? 0) !== 0);
+            if (pointTxs.length === 0) {
+              return <p className="py-6 text-center text-xs text-slate-500">{t('wallet.noPointsTx')}</p>;
+            }
+            return (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {pointTxs.map((tx) => {
+                  const delta = tx.points_delta ?? 0;
+                  const isEarned = delta > 0;
+                  const refType = (tx.reference_type || '').toUpperCase();
+                  const label =
+                    refType === 'TRIP'
+                      ? t('wallet.txPointsTrip')
+                      : isEarned
+                        ? t('wallet.txPointsEarned')
+                        : t('wallet.txPointsUsed');
+                  return (
+                    <div key={`pt-${tx.id}`} className="flex items-center justify-between gap-2 py-3">
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                            isEarned
+                              ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                              : 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400'
+                          }`}
+                        >
+                          <Leaf className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-semibold">{label}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatShortDateTime(tx.created_at)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`text-xs font-bold ${
+                          isEarned
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {isEarned ? '+' : ''}
+                        {delta} {t('common.pointsUnit')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()
         )}
       </section>
 
@@ -315,10 +417,8 @@ export function StudentWalletClient() {
             {/* Header Modal */}
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
               <div>
-                <h3 className="text-sm font-bold">Chuyển khoản nhanh VietQR</h3>
-                <p className="text-[11px] text-slate-500">
-                  Quét mã bằng ứng dụng ngân hàng bất kỳ
-                </p>
+                <h3 className="text-sm font-bold">{t('wallet.qrTitle')}</h3>
+                <p className="text-[11px] text-slate-500">{t('wallet.qrSub')}</p>
               </div>
               <button
                 type="button"
@@ -337,37 +437,42 @@ export function StudentWalletClient() {
                   <CheckCircle2 className="h-8 w-8" />
                 </div>
                 <p className="text-base font-bold text-emerald-600 dark:text-emerald-400">
-                  Nạp tiền thành công!
+                  {t('wallet.topupSuccessTitle')}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  +{Number(pendingTopUp.amount).toLocaleString('vi-VN')}đ đã được cộng vào ví của
-                  bạn.
+                  +{formatCurrency(Number(pendingTopUp.amount), lang)} {t('wallet.topupSuccessSub')}
                 </p>
               </div>
             ) : (
               <div className="p-5">
-                {/* Ảnh QR thật */}
+                {/* Ảnh QR render cục bộ bằng thư viện qrcode */}
                 <div className="mx-auto flex w-fit flex-col items-center rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(pendingTopUp.qr_payload)}`}
-                    alt="Mã QR nạp tiền"
-                    width={184}
-                    height={184}
-                    className="h-46 w-46 rounded-lg"
-                  />
+                  {qrDataUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={qrDataUrl}
+                      alt="Mã QR nạp tiền"
+                      width={184}
+                      height={184}
+                      className="h-46 w-46 rounded-lg"
+                    />
+                  ) : (
+                    <div className="flex h-46 w-46 items-center justify-center text-xs text-slate-400">
+                      {t('wallet.qrGenerating')}
+                    </div>
+                  )}
                 </div>
 
                 {/* Thông tin chuyển khoản */}
                 <div className="mt-4 space-y-2 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/70">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Số tiền nạp</span>
+                    <span className="text-slate-500">{t('wallet.amount')}</span>
                     <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
                       {Number(pendingTopUp.amount).toLocaleString('vi-VN')}đ
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Nội dung CK</span>
+                    <span className="text-slate-500">{t('wallet.transferCode')}</span>
                     <button
                       type="button"
                       onClick={() => void handleCopyCode()}
@@ -382,7 +487,7 @@ export function StudentWalletClient() {
                     </button>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Hiệu lực mã QR</span>
+                    <span className="text-slate-500">{t('wallet.expiresIn')}</span>
                     <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-600 dark:text-amber-400">
                       <Clock className="h-3.5 w-3.5" />
                       {formatCountdown(countdown)}
@@ -393,7 +498,7 @@ export function StudentWalletClient() {
                 {/* Trạng thái chờ Webhook */}
                 <div className="mt-4 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
-                  <span>Đang chờ ngân hàng xác nhận giao dịch...</span>
+                  <span>{t('wallet.waitingBank')}</span>
                 </div>
 
                 {/* Thanh công cụ Sandbox dành cho Demo/Thuyết trình */}
@@ -406,8 +511,8 @@ export function StudentWalletClient() {
                   >
                     <Webhook className="h-3.5 w-3.5" />
                     {webhookLoading
-                      ? 'Đang nhận Webhook từ ngân hàng...'
-                      : '[Sandbox] Giả lập ngân hàng báo có (Webhook)'}
+                      ? t('common.processing')
+                      : t('wallet.simulateBtn')}
                   </button>
                 </div>
               </div>
